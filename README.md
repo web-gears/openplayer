@@ -195,7 +195,7 @@ All data is stored locally, encrypted with your Garmin watch.
 If the QR authentication path is chosen, [Disposable Form](https://disposable.webgears.org/) ([GitHub](https://github.com/web-gears/disposable-form)) is used to gather the auth credentials.
 
 ## License
-See [LICENSE.md](LICENSE.md) for full terms. All rights reserved.
+Licensed under the GNU General Public License v3.0 (GPL-3.0). See [LICENSE](LICENSE) for full terms.
 
 ## Developed by
 Webgears  
