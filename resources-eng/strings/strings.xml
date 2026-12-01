@@ -4,7 +4,6 @@
     <string id="serverTitle">Server URL</string>
     <string id="usernameTitle">Username</string>
     <string id="passwordTitle">Password</string>
-    <string id="serverMessage">Enter your Jellyfin server address</string>
 
     <string id="bitrateTitle">Audio Bitrate</string>
     <string id="bitrateAuto">Auto (128k / 256k)</string>
@@ -14,33 +13,22 @@
     <string id="bitrate320">320 kbps (Maximum)</string>
 
     <string id="welcomeTitle">Welcome</string>
-    <string id="welcomeMessage">Setup your\nJellyfin server</string>
     <string id="reviewTitle">Review</string>
-    <string id="reviewMessage">Review your settings</string>
-    <string id="syncTitle">Sync</string>
-    <string id="syncMessage">Start syncing playlists</string>
+    <string id="syncMessage">Pick playlists</string>
 
     <string id="loadingMessage">Loading...</string>
     <string id="noPlaylistsMessage">No playlists found</string>
     <string id="errorAuthFailed">Authentication failed</string>
-    <string id="errorLoadFailed">Failed to load playlists</string>
-    <string id="errorSyncFailed">Sync failed</string>
-    <string id="errorNoSpace">Not enough storage space</string>
     <string id="errorSelectPlaylists">Select playlists first</string>
     <string id="errorNotConfigured">Server not configured</string>
 
     <string id="syncComplete">Sync Complete!</string>
-    <string id="syncingTracks">Syncing tracks...</string>
-    <string id="loadingPlaylist">Loading playlist...</string>
 
     <string id="tracksCount">$1$ tracks</string>
-    <string id="storageUsed">Storage: $1$</string>
-    <string id="noTracksSynced">No tracks synced</string>
+    <string id="noTracksSynced">No tracks yet</string>
 
     <!-- UI Labels & Hints -->
     <string id="labelPlaylists">Playlists</string>
-    <string id="labelSelectTrack">Select Track</string>
-    <string id="labelNoTracks">No tracks</string>
     <string id="labelOptions">Options</string>
     <string id="labelSettings">Settings</string>
     <string id="labelAbout">About</string>
@@ -51,9 +39,7 @@
     <string id="labelYes">Yes</string>
     <string id="labelNo">No</string>
     <string id="labelBack">Back</string>
-    <string id="labelDone">Done</string>
     <string id="labelRetry">Retry</string>
-    <string id="labelPlay">Play</string>
     <string id="labelSupportDev">Support:</string>
     <string id="promptRemovePlaylist">Remove Playlist?</string>
     <string id="promptRemoveTrack">Remove Track?</string>
@@ -64,39 +50,50 @@
     <string id="toastPodcastMode">Podcast mode</string>
     <string id="toastMusicMode">Music mode</string>
     <string id="labelSwitchPodcast">Podcast Mode</string>
-    <string id="labelSwitchMusic">Music Mode</string>
-    <string id="labelMoreAbove">^ more above</string>
-    <string id="labelMoreBelow">v more below</string>
-    <string id="hintPressEnterConnect">Press ENTER to\nconnect</string>
-    <string id="hintMenuSettings">MENU: Settings</string>
-    <string id="hintNoSyncedTracks">No synced tracks\nMENU: Setup</string>
-    <string id="hintEnterSelect">ENTER: select\nMENU: options</string>
-    <string id="hintBackPlaylists">BACK: playlists\nENTER: play</string>
-    <string id="hintSelectEnterSync">MENU: pick | ENTER: sync</string>
-    <string id="hintBackPlay">BACK: play</string>
-    <string id="hintRetryBack">ENTER: Retry | ESC: Back</string>
-    <string id="hintBack">BACK: Back</string>
-    <string id="hintConfirm">ENTER: choose\nESC: cancel</string>
-    <string id="hintChooseBack">ENTER: choose\nESC: back</string>
 
     <!-- Settings Wizard -->
-    <string id="wizardChoiceQr">UP: QR code</string>
-    <string id="wizardChoiceGcm">DOWN: phone app</string>
     <string id="wizardQrLoading">Creating session...</string>
     <string id="wizardQrTitle">QR Code</string>
-    <string id="wizardQrConfirm">ENTER: confirm</string>
     <string id="wizardGcmTitle">Phone App</string>
-    <string id="wizardGcmConfigure">Configure in GCM</string>
-    <string id="wizardGcmEnterConnect">ENTER: connect</string>
-    <string id="wizardGcmUseGcm">Use Garmin Connect Mobile app to enter server URL and login</string>
-    <string id="wizardGcmCheckSettings">ENTER: check settings</string>
-    <string id="wizardGcmEscBack">ESC: back</string>
-    <string id="wizardReviewServer">Server:</string>
-    <string id="wizardReviewUser">User:</string>
-    <string id="wizardReviewPass">Pass:</string>
-    <string id="wizardReviewSave">ENTER: save\nBACK: back</string>
-    <string id="wizardDoneStartSync">[Start Sync]</string>
-    <string id="wizardDoneSyncNow">ENTER: sync now\nBACK: later</string>
+    <string id="wizardGcmConfigure">Setup in GCM</string>
     <string id="wizardTimeRemaining">$1$ remaining</string>
     <string id="wizardTimeout">Timeout - ESC: back</string>
+
+    <!-- Native UI Strings -->
+    <string id="labelConnectServer">Connect Server</string>
+    <string id="labelStartSync">Start Sync</string>
+    <string id="labelReadyToSync">Ready to Sync</string>
+    <string id="labelCancel">Cancel</string>
+    <string id="labelUseCached">Use Cached</string>
+    <string id="labelSaveConnect">Save &amp; Connect</string>
+    <string id="labelConnect">Connect</string>
+    <string id="labelCheckSettings">Check Settings</string>
+    <string id="labelLater">Later</string>
+    <string id="labelSyncNow">Sync Now</string>
+    <string id="labelMoreTracks">More tracks...</string>
+    <string id="labelPrevTracks">Previous tracks</string>
+    <string id="labelDeveloper">Developer</string>
+    <string id="labelShowQr">Show QR code</string>
+    <string id="labelNotSynced">Not synced</string>
+    <string id="labelSyncedCount">$1$ synced</string>
+    <string id="labelSyncCancelled">Sync Cancelled</string>
+    <string id="labelConnectingWifi">Connecting Wi-Fi...</string>
+    <string id="labelFetchingTracks">Fetching tracks...</string>
+    <string id="labelPlaylistProgress">Playlist $1$/$2$</string>
+    <string id="labelTrackProgress">Track $1$/$2$</string>
+    <string id="labelSyncSummary">$1$ pl · $2$ new</string>
+    <string id="labelTracksSynced">$1$ tracks synced</string>
+    <string id="toastAllUpToDate">All tracks up to date</string>
+    <string id="subOptions">Sync, Mode</string>
+    <string id="subSyncAction">Add or update</string>
+    <string id="subPodcastModeOn">30s skip</string>
+    <string id="subPodcastModeOff">Music (shuffle/repeat)</string>
+    <string id="subQrScan">Scan on phone</string>
+    <string id="subGcmApp">Connect app</string>
+    <string id="labelConnected">Connected!</string>
+    <string id="labelFetching">Fetching...</string>
+    <string id="labelError">Error</string>
+    <string id="labelWifiNotConfigured">Wi-Fi not configured</string>
+    <string id="labelWifiNotConnected">WiFi isn't connected</string>
+    <string id="labelCouldNotReadTracks">Couldn't read track list</string>
 </strings>

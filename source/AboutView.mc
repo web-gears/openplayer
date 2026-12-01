@@ -3,23 +3,57 @@ import Toybox.WatchUi;
 import Toybox.Lang;
 import ScaleHelper;
 
-class AboutView extends WatchUi.View {
-    private var _title as String = "OpenPlayer";
-    private var _version as String = "2.0.42";
+module AboutView {
+    const APP_VERSION = "3.0.1";
+
+    function pushAboutMenu() as Void {
+        var menu = new AboutMenu();
+        WatchUi.pushView(menu, new AboutMenuDelegate(), WatchUi.SLIDE_IMMEDIATE);
+    }
+}
+
+class AboutMenu extends WatchUi.Menu2 {
+    function initialize() {
+        Menu2.initialize({:title => UiHelper.loadStr($.Rez.Strings.labelAbout)});
+        addItem(new WatchUi.MenuItem("OpenPlayer", "v" + AboutView.APP_VERSION, :version, null));
+        addItem(new WatchUi.MenuItem(UiHelper.loadStr($.Rez.Strings.labelDeveloper), "© webgears.org", :developer, null));
+        addItem(new WatchUi.IconMenuItem(
+            UiHelper.loadStr($.Rez.Strings.labelSupportDev),
+            UiHelper.loadStr($.Rez.Strings.labelShowQr),
+            :donate,
+            new NavIconDrawable(:qr),
+            null
+        ));
+    }
+}
+
+class AboutMenuDelegate extends WatchUi.Menu2InputDelegate {
+    function initialize() {
+        Menu2InputDelegate.initialize();
+    }
+
+    function onSelect(item as WatchUi.MenuItem) as Void {
+        if (item.getId() == :donate) {
+            WatchUi.pushView(new DonateQrView(), new DonateQrDelegate(), WatchUi.SLIDE_IMMEDIATE);
+        }
+    }
+
+    function onBack() as Void {
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+    }
+}
+
+//! Spacious single-purpose QR screen (~56% screen diameter) opened from AboutMenu.
+class DonateQrView extends WatchUi.View {
     private var _qrCodeBitmap as Graphics.BitmapType?;
-
-
-    private var _cachedLabelSupportDev as String?;
-    private var _cachedHintBack as String?;
+    private var _cachedSupportLabel as String?;
 
     function initialize() {
         View.initialize();
-        _cachedLabelSupportDev = WatchUi.loadResource($.Rez.Strings.labelSupportDev) as String;
-        _cachedHintBack = WatchUi.loadResource($.Rez.Strings.hintBack) as String;
+        _cachedSupportLabel = UiHelper.loadStr($.Rez.Strings.labelSupportDev);
     }
 
-    function onLayout(dc as Dc) as Void {
-    }
+    function onLayout(dc as Dc) as Void {}
 
     function onShow() as Void {
         if (_qrCodeBitmap == null) {
@@ -31,50 +65,31 @@ class AboutView extends WatchUi.View {
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
         dc.clear();
 
-        // Title
-        var titleY = ScaleHelper.topSafe(dc, 10, 10);
-        dc.drawText(
-            dc.getWidth() / 2,
-            titleY,
-            Graphics.FONT_SMALL,
-            _title,
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
+        var w = dc.getWidth();
+        var h = dc.getHeight();
+        var minDim = w < h ? w : h;
 
-        // Version
-        var versionY = ScaleHelper.topSafe(dc, 25, 35);
-        dc.drawText(
-            dc.getWidth() / 2,
-            versionY,
-            Graphics.FONT_XTINY,
-            "v" + _version,
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
+        var titleFont = Graphics.FONT_SMALL;
+        var urlFont = Graphics.FONT_XTINY;
+        var titleH = Graphics.getFontHeight(titleFont);
+        var urlH = Graphics.getFontHeight(urlFont);
 
-        // Description
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        var descY = ScaleHelper.topSafe(dc, 40, 50);
-        dc.drawText(
-            dc.getWidth() / 2,
-            descY,
-            Graphics.FONT_XTINY,
-            "© webgears.org",
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
+        var titleY = ScaleHelper.topSafe(dc, 12, 22);
+        var descenderGap = ScaleHelper.scale(dc, 10);
+        if (descenderGap < 8) { descenderGap = 8; }
+        var qrY = titleY + titleH + descenderGap;
 
-        // Donation link
-        dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
-        var supportY = ScaleHelper.topSafe(dc, 58, 68);
-        dc.drawText(
-            dc.getWidth() / 2,
-            supportY,
-            Graphics.FONT_XTINY,
-            _cachedLabelSupportDev != null ? _cachedLabelSupportDev : "Support:",
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
+        var bottomLimit = ScaleHelper.bottomSafe(dc, 16, 28);
+        var urlGap = ScaleHelper.scale(dc, 10);
+        if (urlGap < 8) { urlGap = 8; }
+        var maxQrH = bottomLimit - urlH - urlGap - qrY;
+        var targetQr = (minDim * 56) / 100;
+        var qrSize = targetQr < maxQrH ? targetQr : maxQrH;
+        if (qrSize < 48) { qrSize = 48; }
 
-        var qrSize = ScaleHelper.scale(dc, 76);
-        var qrY = ScaleHelper.topSafe(dc, 80, 90);
+        var titleStr = _cachedSupportLabel != null ? _cachedSupportLabel : "Support";
+        dc.drawText(w / 2, titleY, titleFont, titleStr, Graphics.TEXT_JUSTIFY_CENTER);
+
         if (_qrCodeBitmap == null) {
             _qrCodeBitmap = WatchUi.loadResource($.Rez.Drawables.CoffeeQrCode) as Graphics.BitmapType?;
         }
@@ -83,28 +98,37 @@ class AboutView extends WatchUi.View {
         }
 
         dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        var urlY = ScaleHelper.bottomSafe(dc, 45, 60);
-        dc.drawText(
-            dc.getWidth() / 2,
-            urlY,
-            Graphics.FONT_XTINY,
-            "http://t.ly/W-7jv",
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
-
-        // Button hint: COLOR_LT_GRAY for sunlight readability (WCAG AA)
-        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_BLACK);
-        var backHintY = ScaleHelper.bottomSafe(dc, 24, 38);
-        dc.drawText(
-            dc.getWidth() / 2,
-            backHintY,
-            Graphics.FONT_XTINY,
-            _cachedHintBack != null ? _cachedHintBack : "BACK: Back",
-            Graphics.TEXT_JUSTIFY_CENTER
-        );
+        dc.drawText(w / 2, qrY + qrSize + urlGap, urlFont, "t.ly/W-7jv", Graphics.TEXT_JUSTIFY_CENTER);
     }
 
     function onHide() as Void {
         _qrCodeBitmap = null;
+    }
+}
+
+class DonateQrDelegate extends WatchUi.BehaviorDelegate {
+    function initialize() {
+        BehaviorDelegate.initialize();
+    }
+
+    function onKey(evt as WatchUi.KeyEvent) as Lang.Boolean {
+        var key = evt.getKey();
+        if (key == WatchUi.KEY_ESC || key == WatchUi.KEY_LAP || key == WatchUi.KEY_ENTER) {
+            return onBack();
+        }
+        return false;
+    }
+
+    function onBack() as Lang.Boolean {
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+        return true;
+    }
+
+    function onSelect() as Lang.Boolean {
+        return onBack();
+    }
+
+    function onTap(evt as WatchUi.ClickEvent) as Lang.Boolean {
+        return onBack();
     }
 }

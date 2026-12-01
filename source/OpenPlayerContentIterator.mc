@@ -2,7 +2,6 @@ import Toybox.Lang;
 import Toybox.Media;
 import Toybox.Application.Storage;
 import Toybox.System;
-import Toybox.Math;
 
 class OpenPlayerContentIterator extends Media.ContentIterator {
     private var _tracks as Array = [];
