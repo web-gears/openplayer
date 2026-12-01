@@ -6,7 +6,7 @@ A music and podcast player for Garmin smartwatches, syncing with Jellyfin media 
 
 > **Updating the app?** After an update is installed, fully restart your watch before opening OpenPlayer. The first launch after an update can still run the cached previous version (older menus/options may be shown). A quick restart ensures you're on the new version.
 
-<img width="1440" height="720" alt="hero_garmin" src="https://github.com/user-attachments/assets/39d4c0a6-3b38-44c7-9c0b-b31be34e8b1c" />
+<img width="1440" height="720" alt="hero_garmin_v3" src="https://github.com/user-attachments/assets/51721d3a-ecae-4852-8f23-845790c1ab26" />
 (Audio player interface varies by model)
 
 ## Features
