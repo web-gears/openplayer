@@ -10,6 +10,9 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
     private var _shuffle as Boolean = false;
     private var _repeatMode as Media.RepeatMode? = null;
     private var _mode as String = "music";
+    private var _libraryRevision as Number = 0;
+    private var _settingsListener as (Method() as Void)?;
+    private var _returnToPlaylistsPending as Boolean = false;
 
     function initialize() {
         AudioContentProviderApp.initialize();
@@ -22,20 +25,12 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
         }
     }
 
-    function getMode() as String {
-        return _mode;
-    }
-
-    function isMusicMode() as Boolean {
-        return _mode.equals("music");
-    }
-
     function isPodcastMode() as Boolean {
         return _mode.equals("podcast");
     }
 
-    function toggleMode() as Void {
-        if (_mode.equals("music")) {
+    function setMode(mode as String) as Void {
+        if (mode.equals("podcast")) {
             _mode = "podcast";
         } else {
             _mode = "music";
@@ -43,10 +38,34 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
         _storage.savePlaybackMode(_mode);
     }
 
-    function getModeToggleLabel() as String {
-        return _mode.equals("music")
-            ? (WatchUi.loadResource($.Rez.Strings.labelSwitchPodcast) as String)
-            : (WatchUi.loadResource($.Rez.Strings.labelSwitchMusic) as String);
+    function bumpLibraryRevision() as Void {
+        _libraryRevision++;
+    }
+
+    function getLibraryRevision() as Number {
+        return _libraryRevision;
+    }
+
+    function markReturnToPlaylists() as Void {
+        _returnToPlaylistsPending = true;
+    }
+
+    function clearReturnToPlaylists() as Void {
+        _returnToPlaylistsPending = false;
+    }
+
+    function consumeReturnToPlaylists() as Boolean {
+        var val = _returnToPlaylistsPending;
+        _returnToPlaylistsPending = false;
+        return val;
+    }
+
+    function setSettingsListener(cb as (Method() as Void)?) as Void {
+        _settingsListener = cb;
+    }
+
+    function clearSettingsListener() as Void {
+        _settingsListener = null;
     }
 
     function setShuffle(on as Boolean) as Void {
@@ -79,6 +98,9 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
     function onStop(state as Dictionary?) as Void {}
 
     function onSettingsChanged() as Void {
+        if (_settingsListener != null) {
+            _settingsListener.invoke();
+        }
         WatchUi.requestUpdate();
     }
 
@@ -92,48 +114,26 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
 
     function getPlaybackConfigurationView() as [WatchUi.Views] or
         [WatchUi.Views, WatchUi.InputDelegates] {
-        var view = new OpenPlayerConfigurePlaybackView();
         return [
-            view,
-            new OpenPlayerConfigurePlaybackDelegate(view),
+            new RootLauncherView(:playback),
+            new RootLauncherDelegate(),
         ];
     }
 
     function getInitialView() as [WatchUi.Views] or
         [WatchUi.Views, WatchUi.InputDelegates] {
-        var token = _storage.getAuthToken();
-        if (token != null && token.length() > 0) {
-            var view = new OpenPlayerConfigurePlaybackView();
-            return [
-                view,
-                new OpenPlayerConfigurePlaybackDelegate(view),
-            ];
-        }
-        if (_storage.isConfigured()) {
-            var wizardView = new SettingsWizardView();
-            wizardView.setStep(SettingsWizardView.STEP_GCM_CONNECT);
-            return [wizardView, new SettingsWizardDelegate(wizardView)];
-        }
-        var wizardView = new SettingsWizardView();
-        return [wizardView, new SettingsWizardDelegate(wizardView)];
+        return [
+            new RootLauncherView(:initial),
+            new RootLauncherDelegate(),
+        ];
     }
 
     function getSyncConfigurationView() as [WatchUi.Views] or
         [WatchUi.Views, WatchUi.InputDelegates] {
-        var syncView = new OpenPlayerConfigureSyncView();
         return [
-            syncView,
-            new OpenPlayerConfigureSyncDelegate(syncView),
+            new RootLauncherView(:sync),
+            new RootLauncherDelegate(),
         ];
-    }
-
-    static function setServer(url as String) as Void {
-        var app = Application.getApp() as OpenPlayerApp;
-        app.storage().setServer(url);
-    }
-
-    function storage() as StorageManager {
-        return _storage;
     }
 }
 

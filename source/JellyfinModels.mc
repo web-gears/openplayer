@@ -89,8 +89,4 @@ class SyncState {
             addPlaylist(id);
         }
     }
-
-    function clearPlaylists() as Void {
-        selectedPlaylistIds = [];
-    }
 }

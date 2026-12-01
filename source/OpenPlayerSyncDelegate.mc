@@ -1,7 +1,6 @@
 import Toybox.Communications;
 import Toybox.Lang;
 import Toybox.Media;
-import Toybox.PersistedContent;
 import Toybox.System;
 
 (:background)
@@ -160,11 +159,6 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         _client.downloadAndSaveTrack(cachedDict["serverId"] as String, method(:onTrackDownloaded), bitrate);
     }
 
-    private function skipCurrentTrack() as Void {
-        _currentTrackIndex++;
-        downloadNextTrack();
-    }
-
     private function commitTrackToSyncedList(track as Dictionary) as Void {
         var trackId = track["id"] != null ? track["id"].toString() : "";
         var synced = _storage.loadSyncedTracks();
@@ -247,7 +241,6 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
                     _failedTrackIds[fid] = true;
                 }
             }
-            _storage.setSyncError("Download failed (rc=" + responseCode + ")");
         } else if (responseCode == 200 && data != null) {
             System.println("SYNC: track downloaded successfully");
             _retryCount = 0;

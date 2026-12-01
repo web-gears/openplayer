@@ -30,7 +30,6 @@ class OpenPlayerContentDelegate extends Media.ContentDelegate {
                     var storedRef = Application.Storage.getValue("tr_" + t.id.toString()) as String?;
                     if (storedRef != null && storedRef.equals(refIdStr)) {
                         storage.savePlaybackPosition(i);
-                        storage.saveCurrentTrackIndex(i);
                         break;
                     }
                 }

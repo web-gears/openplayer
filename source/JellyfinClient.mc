@@ -1,7 +1,6 @@
 import Toybox.Communications;
 import Toybox.Lang;
 import Toybox.System;
-import Toybox.PersistedContent;
 import Toybox.Media;
 import Toybox.Timer;
 
@@ -430,30 +429,6 @@ class JellyfinClient {
         _pendingMethod = -1;
         _playlistAwaitingResponse = false;
         Communications.cancelAllRequests();
-    }
-
-    function getLastPlaylistIndex() as Number {
-        return _pendingPlaylistIndex;
-    }
-
-    function formatDuration(seconds as Number) as String {
-        var minutes = seconds / 60;
-        var secs = seconds % 60;
-        return minutes + ":" + (secs < 10 ? "0" + secs : secs.toString());
-    }
-
-    function formatSize(bytes as Number) as String {
-        if (bytes < 1024) {
-            return bytes + " B";
-        } else if (bytes < 1024 * 1024) {
-            return bytes / 1024 + " KB";
-        } else if (bytes < 1024 * 1024 * 1024) {
-            return bytes / (1024 * 1024) + " MB";
-        } else {
-            return (
-                (bytes / ((1024 * 1024 * 1024) as Float)).format("%.1f") + " GB"
-            );
-        }
     }
 
     private function buildUrl(server as String, path as String) as String {

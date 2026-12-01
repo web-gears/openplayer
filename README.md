@@ -16,7 +16,7 @@ A music and podcast player for Garmin smartwatches, syncing with Jellyfin media 
 - Audio bitrate settings in Garmin Connect Mobile (Auto 128k/256k, 128k, 192k, 256k, 320k)
 - Two playback modes: Music mode (shuffle, repeat) and Podcast mode (30-second skip buttons and headphone skip triggers)
 - Bluetooth headphone controls (play/pause, volume, track change, 30s skips)
-- Physical 5-button navigation and touchscreen gestures (tap, swipe, action menus)
+- Physical 5-button navigation and touchscreen gestures via native Garmin Connect IQ menus (`Menu2`, `CheckboxMenu`, `ProgressBar`)
 - English and Ukrainian interface support
 - First-run setup wizard with QR code flow
 - Garmin Connect Mobile settings for server URL, username, password, and bitrate
@@ -86,19 +86,19 @@ Install OpenPlayer from the [Garmin Connect IQ Store](https://apps.garmin.com/ap
 
 ### 2. Connect to your Jellyfin server
 
-Open OpenPlayer on your watch. On first launch you'll see a connect prompt. Press **ENTER** to proceed to the setup screen.
+Open OpenPlayer on your watch. On first launch you'll see the native setup menu with two choices:
 
-**Garmin Connect Mobile (recommended):** In the Garmin Connect Mobile app on your phone, open **Device > Apps > OpenPlayer > Settings**. Fill in:
+**Phone App / Garmin Connect Mobile (recommended):** In the Garmin Connect Mobile app on your phone, open **Device > Apps > OpenPlayer > Settings**. Fill in:
 - **Server URL:** e.g. `https://jellyfin.example.com`
 - **Username:** your Jellyfin account username
 - **Password:** your Jellyfin account password (masked)
 - **Audio Bitrate:** default is *Auto*, or pick a fixed bitrate
 
-On the watch, press ENTER to connect once the fields are filled.
+Select **Phone App** on the watch, then select **Connect** once the fields are filled.
 
-**QR code:** From the setup screen, press **UP** to switch to the QR code flow. A QR code is displayed on the watch. Scan it with your phone to open a form where you enter your Jellyfin server URL, username, and password. The credentials are transmitted to the watch and saved.
+**QR code:** Select **QR Code** in the setup menu. A QR code and pairing code are displayed on the watch. Scan it with your phone to open a form where you enter your Jellyfin server URL, username, and password. After submitting the form, the watch automatically picks up your credentials within a few seconds (or press **ENTER** / tap to check immediately), then lets you review them and select **Save & Connect**.
 
-After entering credentials, the watch displays a review screen showing your server URL and username. Press ENTER to save.
+After connecting, choose **Sync Now** to pick playlists immediately or **Later** to return.
 
 ### 3. Audio Bitrate settings
 
@@ -112,52 +112,53 @@ You can change the audio bitrate in Garmin Connect Mobile settings under **Audio
 
 ### 4. Sync playlists
 
-After setup you'll see a list of playlists from your Jellyfin server. Use UP/DOWN to scroll and ENTER to toggle a playlist for syncing. Press ENTER on the sync prompt to download the selected playlists to your watch. Tracks are stored locally for offline playback.
+Open **Options > Sync Playlists** from the Playlists menu (or select **Sync Playlists** directly when no tracks are synced yet). You'll see a native checklist (`CheckboxMenu`) of playlists from your Jellyfin server:
+1. Scroll with **UP/DOWN** or swipe, and tap or press **ENTER** to check/uncheck playlists.
+2. Scroll to **Done** at the bottom of the list (on 5-button watches, pressing **UP** once from the top playlist wraps straight to **Done**) to save your selection and scan tracks. Pressing **BACK** discards unsaved changes.
+3. Review the **Ready to Sync** summary and select **Start Sync** to download the tracks to your watch for offline playback.
 
-If the sync preview shows **0 new tracks** (everything is already up to date), pressing ENTER finishes the sync locally without connecting over Wi-Fi or starting a background download.
+If the summary shows **0 new**, selecting **Start Sync** updates your synced playlists locally without connecting over Wi-Fi or starting a background download.
 
-**Network requirement for syncing:** Fetching and downloading tracks requires a network connection on the watch (either Wi-Fi or a paired phone). If the watch has no Wi-Fi and no phone connection, syncing stops immediately with the message **"WiFi isn't connected. Open Settings -> WiFi"** instead of hanging. When using an HTTPS server with a domain name, sync requests can route through your paired phone over Bluetooth. If your server is reachable only on your local network, wake the watch's Wi-Fi first (for example via **Settings > Wi-Fi**) before starting a sync.
+**Network requirement for syncing:** Fetching and downloading tracks requires a network connection on the watch (either Wi-Fi or a paired phone). If the watch has no Wi-Fi and no phone connection, syncing stops immediately with **"WiFi isn't connected"** instead of hanging. When using an HTTPS server with a domain name, sync requests can route through your paired phone over Bluetooth. If your server is reachable only on your local network, wake the watch's Wi-Fi first (for example via **Settings > Wi-Fi**) before starting a sync.
 
 Syncing works in two modes:
 - **Selected playlists** are fully synced to mirror the server: new tracks are downloaded, and tracks removed from the playlist on the server are dropped from the synced list.
 - **Deselected playlists** are not touched: tracks you downloaded previously stay on the watch until you remove them explicitly.
 
 To free up storage space:
-- **Remove this Playlist:** From the music screen (playback list), open the menu and choose **Remove this Playlist**; confirm the prompt. This deselects the playlist and deletes its tracks from the watch.
-- **Remove Track:** From the music screen menu, choose **Remove Track** to delete the currently selected song.
-- **Clear All Downloads:** From the **Menu > Options** screen, choose **Clear All Downloads** to wipe all synced playlists and tracks from watch storage.
+- **Remove Playlist:** Open a playlist from the Playlists menu, scroll to the bottom, select **Remove Playlist**, and confirm. This deselects the playlist and deletes its tracks from the watch.
+- **Remove Track:** Open a playlist, scroll to the bottom, select **Remove Track**, choose the track, and confirm.
+- **Clear Downloads:** From **Playlists > Options > Clear Downloads**, confirm to wipe all synced playlists and tracks from watch storage.
 
 ### 5. Play music
 
-From the main playback screen:
+From the main **Playlists** menu:
 
-1. Press **ENTER** to connect and load synced tracks.
-2. Select a playlist, then select a track.
-3. Use Garmin's native music controls (or the watch media widget) to play, pause, skip tracks, adjust volume, and toggle **shuffle** / **repeat** (available from the native player's playback menu in Music mode).
-4. Headphone controls: Bluetooth headphone play, pause, volume, and next/previous track buttons work directly.
+1. Select a playlist, then select a track to launch Garmin's native media player.
+2. Use Garmin's native music controls (or the watch media widget) to play, pause, skip tracks, adjust volume, and toggle **shuffle** / **repeat** (available from the native player's playback menu in Music mode).
+3. Headphone controls: Bluetooth headphone play, pause, volume, and next/previous track buttons work directly.
+4. To access **Options** quickly on a 5-button watch, press **UP** once from the first playlist to wrap directly to **Options**.
 
 To switch back to on-watch (local) music or another provider, open the native Garmin Music app (not OpenPlayer) and use its **Music Source** / **Manage** menu (gear icon) to select your preferred source.
 
 ### 6. Music vs Podcast mode
 
-The app runs in **Music mode** by default. Use **Menu > Switch to podcast mode** (in the main Options menu or the touch action menu) to toggle. The item is labeled **"Switch to music mode"** while in podcast mode.
+The app runs in **Music mode** by default. Open **Playlists > Options** and toggle **Podcast Mode** on or off:
 
 - **Music mode:** Native playback controls: next, previous, volume, shuffle, repeat. Headphone next/previous commands change tracks like standard music players.
 - **Podcast mode:** Native playback controls: skip forward 30s, skip back 30s, previous, next, volume (shuffle/repeat hidden). Headphone next/previous commands perform 30-second skips.
 
 The mode applies when playback next starts.
 
-### 7. Button navigation
+### 7. Button & Touch Navigation
 
-| Action | Button | Touch Gesture |
+| Action | 5-Button Watch | Touch Watch |
 |---|---|---|
-| Select / Confirm | ENTER | Tap |
-| Scroll up | UP | Swipe down (or tap top hint) |
-| Scroll down | DOWN | Swipe up (or tap bottom hint) |
-| Back | ESC / LAP | Swipe right |
-| Menu / Options | START (long-press on supported models) | Action menu |
-
-Touch-enabled watches (Venu, Vivoactive) support tap to select and swipe to scroll.
+| Scroll / Browse | UP / DOWN (wraps top↔bottom) | Swipe / Drag |
+| Select / Toggle | ENTER | Tap |
+| Back / Cancel | BACK (LAP) | Swipe right / Back button |
+| Jump to Options | Press **UP** once from top item | Scroll / Tap **Options** at bottom |
+| Finish Playlist Selection | Select **Done** (1 UP-wrap from top) | Tap **Done** at bottom |
 
 ## Troubleshooting and FAQ
 
@@ -174,7 +175,7 @@ Garmin manages active music providers through the native system player. To switc
 
 #### Playlists fail to load or show auth error
 - Check that your Jellyfin URL uses HTTPS and has a valid SSL certificate.
-- If your password changed, open **Menu > Settings** on the watch to update credentials.
+- If your password changed, open **Options > Settings** on the watch to update credentials.
 - Stored tokens that expire are automatically refreshed on the next sync attempt.
 
 #### "Multimedia error" during playback or download
