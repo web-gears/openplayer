@@ -3,11 +3,7 @@ import ScaleHelper;
 
 //! UI-free library helpers for playlist/track loading, orphan healing, and deletions.
 module PlaybackLibrary {
-    //! Loads synced tracks, resolves playlist names from saved/pending caches,
-    //! heals tracks with missing or '0' playlistId when a unique fallback exists,
-    //! and returns { "playlists" => Array<Dictionary>, "tracks" => Array }.
-    function loadPlaylistsAndHeal(storage as StorageManager) as Dictionary {
-        var tracks = storage.loadSyncedTracks();
+    function loadKnownPlaylistNames(storage as StorageManager) as Dictionary {
         var savedPlaylists = storage.loadPlaylists() as Array;
 
         if (savedPlaylists.size() == 0) {
@@ -48,6 +44,97 @@ module PlaybackLibrary {
                 }
             }
         }
+
+        return {
+            "savedPlaylists" => savedPlaylists,
+            "nameById" => playlistNameById
+        };
+    }
+
+    function buildPlaylistEntriesAndClamp(
+        storage as StorageManager,
+        uniqueIds as Array,
+        countsById as Dictionary,
+        playlistNameById as Dictionary
+    ) as Array {
+        var playlists = [];
+        for (var u = 0; u < uniqueIds.size(); u++) {
+            var uid = uniqueIds[u] as String;
+            var name = playlistNameById[uid] as String?;
+            if (name == null || name.length() == 0) {
+                name = getApp().isPodcastMode() ? "Podcasts" : "Playlist";
+            }
+            var cnt = countsById[uid] as Number?;
+            playlists.add({
+                "id" => uid,
+                "name" => name,
+                "trackCount" => cnt != null ? cnt : 0
+            });
+        }
+
+        var selectedIdx = storage.getPlaybackPlaylistSelection();
+        if (playlists.size() == 0) {
+            if (selectedIdx != 0) {
+                storage.savePlaybackPlaylistSelection(0);
+            }
+        } else if (selectedIdx >= playlists.size()) {
+            storage.savePlaybackPlaylistSelection(playlists.size() - 1);
+        }
+
+        return playlists;
+    }
+
+    //! Low-memory variant that summarizes playlists by scanning track chunks without instantiating tracks.
+    function loadPlaylistsSummaryAndHeal(storage as StorageManager) as Array {
+        var meta = loadKnownPlaylistNames(storage);
+        var savedPlaylists = meta["savedPlaylists"] as Array;
+        var playlistNameById = meta["nameById"] as Dictionary;
+
+        var summary = storage.scanSyncedPlaylistSummary();
+        var uniqueIds = summary["uniqueIds"] as Array;
+        var countsById = summary["countsById"] as Dictionary;
+        var totalTracks = summary["totalTracks"] as Number;
+        var orphanCount = summary["orphanCount"] as Number;
+
+        if (orphanCount > 0 && totalTracks > 0) {
+            var fallbackId = null as String?;
+            if (uniqueIds.size() == 1) {
+                fallbackId = uniqueIds[0] as String;
+            } else if (uniqueIds.size() == 0) {
+                var syncState = storage.loadSyncState();
+                if (syncState.selectedPlaylistIds.size() == 1) {
+                    fallbackId = syncState.selectedPlaylistIds[0] as String;
+                } else if (savedPlaylists.size() == 1) {
+                    fallbackId = (savedPlaylists[0] as JellyfinPlaylist).id;
+                }
+            }
+            if (fallbackId != null && storage.healOrphanPlaylistIds(fallbackId)) {
+                var existingCnt = countsById[fallbackId] as Number?;
+                countsById[fallbackId] = (existingCnt != null ? existingCnt : 0) + orphanCount;
+                var found = false;
+                for (var u = 0; u < uniqueIds.size(); u++) {
+                    if ((uniqueIds[u] as String).equals(fallbackId)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    uniqueIds.add(fallbackId);
+                }
+            }
+        }
+
+        return buildPlaylistEntriesAndClamp(storage, uniqueIds, countsById, playlistNameById);
+    }
+
+    //! Loads synced tracks, resolves playlist names from saved/pending caches,
+    //! heals tracks with missing or '0' playlistId when a unique fallback exists,
+    //! and returns { "playlists" => Array<Dictionary>, "tracks" => Array }.
+    function loadPlaylistsAndHeal(storage as StorageManager) as Dictionary {
+        var tracks = storage.loadSyncedTracks();
+        var meta = loadKnownPlaylistNames(storage);
+        var savedPlaylists = meta["savedPlaylists"] as Array;
+        var playlistNameById = meta["nameById"] as Dictionary;
 
         // Collect all distinct playlist IDs that have downloaded tracks
         var uniqueIds = [];
@@ -118,29 +205,7 @@ module PlaybackLibrary {
         }
 
         // Build playlists list containing every playlist that has tracks
-        var playlists = [];
-        for (var u = 0; u < uniqueIds.size(); u++) {
-            var uid = uniqueIds[u] as String;
-            var name = playlistNameById[uid] as String?;
-            if (name == null || name.length() == 0) {
-                name = getApp().isPodcastMode() ? "Podcasts" : "Playlist";
-            }
-            var cnt = countsById[uid] as Number?;
-            playlists.add({
-                "id" => uid,
-                "name" => name,
-                "trackCount" => cnt != null ? cnt : 0
-            });
-        }
-
-        var selectedIdx = storage.getPlaybackPlaylistSelection();
-        if (playlists.size() == 0) {
-            if (selectedIdx != 0) {
-                storage.savePlaybackPlaylistSelection(0);
-            }
-        } else if (selectedIdx >= playlists.size()) {
-            storage.savePlaybackPlaylistSelection(playlists.size() - 1);
-        }
+        var playlists = buildPlaylistEntriesAndClamp(storage, uniqueIds, countsById, playlistNameById);
 
         return {
             "playlists" => playlists,

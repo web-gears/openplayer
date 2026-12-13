@@ -1,6 +1,7 @@
 import Toybox.WatchUi;
 import Toybox.Lang;
 import Toybox.Media;
+import Toybox.Timer;
 
 module OpenPlayerPlaybackMenu {
     function pushRoot() as Void {
@@ -9,14 +10,19 @@ module OpenPlayerPlaybackMenu {
     }
 
     function switchToRoot() as Void {
-        var menu = new PlaybackPlaylistsMenu();
-        WatchUi.switchToView(menu, new PlaybackPlaylistsDelegate(menu), WatchUi.SLIDE_IMMEDIATE);
+        if (getApp().isRootActive()) {
+            pushRoot();
+            return;
+        }
+        getApp().requestRootReload();
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
     }
 }
 
 class PlaybackPlaylistsMenu extends WatchUi.Menu2 {
     private var _builtRevision as Number = -1;
     private var _playlists as Array = [];
+    private var _refreshTimer as Timer.Timer? = null;
 
     function initialize() {
         Menu2.initialize({:title => UiHelper.loadStr($.Rez.Strings.labelPlaylists)});
@@ -48,8 +54,7 @@ class PlaybackPlaylistsMenu extends WatchUi.Menu2 {
             return;
         }
 
-        var data = PlaybackLibrary.loadPlaylistsAndHeal(storage);
-        _playlists = data["playlists"] as Array;
+        _playlists = PlaybackLibrary.loadPlaylistsSummaryAndHeal(storage);
 
         if (_playlists.size() == 0) {
             addItem(new WatchUi.IconMenuItem(
@@ -104,11 +109,29 @@ class PlaybackPlaylistsMenu extends WatchUi.Menu2 {
         return _playlists;
     }
 
+    private function stopRefreshTimer() as Void {
+        if (_refreshTimer != null) {
+            (_refreshTimer as Timer.Timer).stop();
+            _refreshTimer = null;
+        }
+    }
+
     function onShow() as Void {
+        stopRefreshTimer();
         getApp().clearReturnToPlaylists();
         if (_builtRevision != getApp().getLibraryRevision()) {
-            OpenPlayerPlaybackMenu.switchToRoot();
+            _refreshTimer = new Timer.Timer();
+            (_refreshTimer as Timer.Timer).start(method(:onDeferredReload), 50, false);
         }
+    }
+
+    function onHide() as Void {
+        stopRefreshTimer();
+    }
+
+    function onDeferredReload() as Void {
+        _refreshTimer = null;
+        OpenPlayerPlaybackMenu.switchToRoot();
     }
 }
 
@@ -126,12 +149,12 @@ class PlaybackPlaylistsDelegate extends WatchUi.Menu2InputDelegate {
         if (id instanceof Symbol) {
             if (id == :connect) {
                 if (storage.isConfigured()) {
-                    SettingsWizardFlow.openGcm(false, false);
+                    SettingsWizardFlow.openGcmFromPlayback();
                 } else {
-                    SettingsWizardFlow.openChoice(false, false);
+                    SettingsWizardFlow.openChoiceFromPlayback();
                 }
             } else if (id == :sync) {
-                SyncFlowController.openSync(false, false, false);
+                SyncFlowController.openSync(false, true, true);
             } else if (id == :options) {
                 OpenPlayerOptionsFlow.pushOptions();
             } else if (id == :about) {
@@ -178,6 +201,7 @@ class PlaylistTracksMenu extends WatchUi.Menu2 {
     private var _builtRevision as Number = -1;
     private var _pendingPop as Boolean = false;
     private var _filteredCount as Number = 0;
+    private var _transitionTimer as Timer.Timer? = null;
 
     function initialize(playlistId as String, playlistName as String, pageStart as Number) {
         Menu2.initialize({:title => playlistName});
@@ -190,15 +214,10 @@ class PlaylistTracksMenu extends WatchUi.Menu2 {
     private function buildItems() as Void {
         var storage = new StorageManager();
         _builtRevision = getApp().getLibraryRevision();
-        var filtered = PlaybackLibrary.getTracksForPlaylist(storage.loadSyncedTracks(), _playlistId);
-        _filteredCount = filtered.size();
-
-        if (_pageStart >= _filteredCount && _filteredCount > 0) {
-            _pageStart = ((_filteredCount - 1) / PAGE_SIZE) * PAGE_SIZE;
-        }
-        if (_pageStart < 0) {
-            _pageStart = 0;
-        }
+        var pageData = storage.loadSyncedTrackPageForPlaylist(_playlistId, _pageStart, PAGE_SIZE);
+        var pageTracks = pageData["tracks"] as Array;
+        _filteredCount = pageData["total"] as Number;
+        _pageStart = pageData["pageStart"] as Number;
 
         var rowOffset = 0;
         if (_pageStart > 0) {
@@ -211,13 +230,10 @@ class PlaylistTracksMenu extends WatchUi.Menu2 {
             rowOffset = 1;
         }
 
-        var pageEnd = _pageStart + PAGE_SIZE;
-        if (pageEnd > _filteredCount) {
-            pageEnd = _filteredCount;
-        }
+        var pageEnd = _pageStart + pageTracks.size();
 
-        for (var i = _pageStart; i < pageEnd; i++) {
-            var track = filtered[i] as JellyfinTrack;
+        for (var i = 0; i < pageTracks.size(); i++) {
+            var track = pageTracks[i] as JellyfinTrack;
             var dur = PlaybackLibrary.formatDuration(track.durationSeconds);
             var artist = track.artistName;
             var hasArtist = artist != null && artist.length() > 0 && !artist.equals("Unknown Artist");
@@ -232,7 +248,7 @@ class PlaylistTracksMenu extends WatchUi.Menu2 {
             addItem(new WatchUi.MenuItem(
                 track.name,
                 sub,
-                "trk_" + i,
+                "trk_" + (_pageStart + i),
                 null
             ));
         }
@@ -274,26 +290,48 @@ class PlaylistTracksMenu extends WatchUi.Menu2 {
         _pendingPop = true;
     }
 
+    private function stopTransitionTimer() as Void {
+        if (_transitionTimer != null) {
+            (_transitionTimer as Timer.Timer).stop();
+            _transitionTimer = null;
+        }
+    }
+
     function onShow() as Void {
+        stopTransitionTimer();
         if (_pendingPop) {
             _pendingPop = false;
-            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            _transitionTimer = new Timer.Timer();
+            (_transitionTimer as Timer.Timer).start(method(:onDeferredPop), 50, false);
             return;
         }
         if (_builtRevision != getApp().getLibraryRevision()) {
-            var storage = new StorageManager();
-            var filtered = PlaybackLibrary.getTracksForPlaylist(storage.loadSyncedTracks(), _playlistId);
-            if (filtered.size() == 0) {
-                WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
-                return;
-            }
-            var refreshed = new PlaylistTracksMenu(_playlistId, _playlistName, _pageStart);
-            WatchUi.switchToView(
-                refreshed,
-                new PlaylistTracksDelegate(refreshed, _playlistId, _playlistName, _pageStart),
-                WatchUi.SLIDE_IMMEDIATE
-            );
+            _transitionTimer = new Timer.Timer();
+            (_transitionTimer as Timer.Timer).start(method(:onDeferredRefresh), 50, false);
         }
+    }
+
+    function onHide() as Void {
+        stopTransitionTimer();
+    }
+
+    function onDeferredPop() as Void {
+        _transitionTimer = null;
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+    }
+
+    function onDeferredRefresh() as Void {
+        _transitionTimer = null;
+        var storage = new StorageManager();
+        if (storage.getSyncedTrackCountForPlaylist(_playlistId) == 0) {
+            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            return;
+        }
+        var refreshed = new PlaylistTracksMenu(_playlistId, _playlistName, _pageStart);
+        UiHelper.replaceTopMenu(
+            refreshed,
+            new PlaylistTracksDelegate(refreshed, _playlistId, _playlistName, _pageStart)
+        );
     }
 }
 
@@ -318,18 +356,16 @@ class PlaylistTracksDelegate extends WatchUi.Menu2InputDelegate {
                 var prevStart = _pageStart - PlaylistTracksMenu.PAGE_SIZE;
                 if (prevStart < 0) { prevStart = 0; }
                 var prevMenu = new PlaylistTracksMenu(_playlistId, _playlistName, prevStart);
-                WatchUi.switchToView(
+                UiHelper.replaceTopMenu(
                     prevMenu,
-                    new PlaylistTracksDelegate(prevMenu, _playlistId, _playlistName, prevStart),
-                    WatchUi.SLIDE_IMMEDIATE
+                    new PlaylistTracksDelegate(prevMenu, _playlistId, _playlistName, prevStart)
                 );
             } else if (id == :next_page) {
                 var nextStart = _pageStart + PlaylistTracksMenu.PAGE_SIZE;
                 var nextMenu = new PlaylistTracksMenu(_playlistId, _playlistName, nextStart);
-                WatchUi.switchToView(
+                UiHelper.replaceTopMenu(
                     nextMenu,
-                    new PlaylistTracksDelegate(nextMenu, _playlistId, _playlistName, nextStart),
-                    WatchUi.SLIDE_IMMEDIATE
+                    new PlaylistTracksDelegate(nextMenu, _playlistId, _playlistName, nextStart)
                 );
             } else if (id == :remove_track) {
                 var rmMenu = new RemoveTrackMenu(_playlistId, _pageStart);
@@ -377,18 +413,17 @@ class PlaylistTracksDelegate extends WatchUi.Menu2InputDelegate {
 
 class RemoveTrackMenu extends WatchUi.Menu2 {
     private var _pendingPop as Boolean = false;
+    private var _popTimer as Timer.Timer? = null;
 
     function initialize(playlistId as String, pageStart as Number) {
         Menu2.initialize({:title => UiHelper.loadStr($.Rez.Strings.labelRemoveTrack)});
         var storage = new StorageManager();
-        var filtered = PlaybackLibrary.getTracksForPlaylist(storage.loadSyncedTracks(), playlistId);
-        var pageEnd = pageStart + PlaylistTracksMenu.PAGE_SIZE;
-        if (pageEnd > filtered.size()) {
-            pageEnd = filtered.size();
-        }
-        for (var i = pageStart; i < pageEnd; i++) {
-            var track = filtered[i] as JellyfinTrack;
-            addItem(new WatchUi.MenuItem(track.name, null, "rm_" + i, null));
+        var pageData = storage.loadSyncedTrackPageForPlaylist(playlistId, pageStart, PlaylistTracksMenu.PAGE_SIZE);
+        var pageTracks = pageData["tracks"] as Array;
+        var resolvedStart = pageData["pageStart"] as Number;
+        for (var i = 0; i < pageTracks.size(); i++) {
+            var track = pageTracks[i] as JellyfinTrack;
+            addItem(new WatchUi.MenuItem(track.name, null, "rm_" + (resolvedStart + i), null));
         }
     }
 
@@ -396,11 +431,29 @@ class RemoveTrackMenu extends WatchUi.Menu2 {
         _pendingPop = true;
     }
 
+    private function stopPopTimer() as Void {
+        if (_popTimer != null) {
+            (_popTimer as Timer.Timer).stop();
+            _popTimer = null;
+        }
+    }
+
     function onShow() as Void {
+        stopPopTimer();
         if (_pendingPop) {
             _pendingPop = false;
-            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            _popTimer = new Timer.Timer();
+            (_popTimer as Timer.Timer).start(method(:onDeferredPop), 50, false);
         }
+    }
+
+    function onHide() as Void {
+        stopPopTimer();
+    }
+
+    function onDeferredPop() as Void {
+        _popTimer = null;
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
     }
 }
 

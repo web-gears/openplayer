@@ -55,12 +55,35 @@ module UiHelper {
         );
     }
 
-    //! Pushes or replaces the current view with a new view/delegate pair.
-    function showScreen(view as WatchUi.Views, delegate as WatchUi.InputDelegates, replaceCurrent as Boolean) as Void {
-        if (replaceCurrent) {
-            WatchUi.switchToView(view, delegate, WatchUi.SLIDE_IMMEDIATE);
-        } else {
+    //! Replaces the root-hosted screen safely without WatchUi.switchToView on native Menu2/ProgressBar.
+    function replaceAtRoot(view as WatchUi.Views, delegate as WatchUi.InputDelegates) as Void {
+        if (getApp().isRootActive()) {
             WatchUi.pushView(view, delegate, WatchUi.SLIDE_IMMEDIATE);
+            return;
+        }
+        getApp().setPendingRootScreen(view, delegate);
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+    }
+
+    //! Replaces the current top view on the stack via popView + pushView instead of switchToView.
+    function replaceTopMenu(view as WatchUi.Views, delegate as WatchUi.InputDelegates) as Void {
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+        WatchUi.pushView(view, delegate, WatchUi.SLIDE_IMMEDIATE);
+    }
+
+    //! Pushes or replaces the current view with a new view/delegate pair.
+    function showScreen(
+        view as WatchUi.Views,
+        delegate as WatchUi.InputDelegates,
+        replaceCurrent as Boolean,
+        atRoot as Boolean
+    ) as Void {
+        if (!replaceCurrent) {
+            WatchUi.pushView(view, delegate, WatchUi.SLIDE_IMMEDIATE);
+        } else if (atRoot) {
+            replaceAtRoot(view, delegate);
+        } else {
+            replaceTopMenu(view, delegate);
         }
     }
 }
@@ -203,11 +226,28 @@ class RootLauncherView extends WatchUi.View {
     }
 
     function onShow() as Void {
+        getApp().setRootActive(true);
+
+        var pending = getApp().consumePendingRootScreen();
+        if (pending != null) {
+            getApp().setRootActive(false);
+            WatchUi.pushView(pending[0], pending[1], WatchUi.SLIDE_IMMEDIATE);
+            return;
+        }
+
+        if (getApp().consumeRootReload()) {
+            getApp().setRootActive(false);
+            OpenPlayerPlaybackMenu.pushRoot();
+            return;
+        }
+
         if (_launched) {
+            getApp().setRootActive(false);
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             return;
         }
         _launched = true;
+        getApp().setRootActive(false);
 
         var storage = new StorageManager();
         if (_entryMode == :playback) {
@@ -238,6 +278,10 @@ class RootLauncherView extends WatchUi.View {
         } else {
             SettingsWizardFlow.openChoice(false, true);
         }
+    }
+
+    function onHide() as Void {
+        getApp().setRootActive(false);
     }
 }
 

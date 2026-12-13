@@ -13,6 +13,10 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
     private var _libraryRevision as Number = 0;
     private var _settingsListener as (Method() as Void)?;
     private var _returnToPlaylistsPending as Boolean = false;
+    private var _rootActive as Boolean = false;
+    private var _rootReloadPending as Boolean = false;
+    private var _pendingRootView as WatchUi.Views? = null;
+    private var _pendingRootDelegate as WatchUi.InputDelegates? = null;
 
     function initialize() {
         AudioContentProviderApp.initialize();
@@ -58,6 +62,42 @@ class OpenPlayerApp extends Application.AudioContentProviderApp {
         var val = _returnToPlaylistsPending;
         _returnToPlaylistsPending = false;
         return val;
+    }
+
+    function setRootActive(active as Boolean) as Void {
+        _rootActive = active;
+    }
+
+    function isRootActive() as Boolean {
+        return _rootActive;
+    }
+
+    function requestRootReload() as Void {
+        _rootReloadPending = true;
+        _pendingRootView = null;
+        _pendingRootDelegate = null;
+    }
+
+    function consumeRootReload() as Boolean {
+        var val = _rootReloadPending;
+        _rootReloadPending = false;
+        return val;
+    }
+
+    function setPendingRootScreen(view as WatchUi.Views, delegate as WatchUi.InputDelegates) as Void {
+        _pendingRootView = view;
+        _pendingRootDelegate = delegate;
+        _rootReloadPending = false;
+    }
+
+    function consumePendingRootScreen() as [WatchUi.Views, WatchUi.InputDelegates]? {
+        if (_pendingRootView != null && _pendingRootDelegate != null) {
+            var pair = [_pendingRootView as WatchUi.Views, _pendingRootDelegate as WatchUi.InputDelegates];
+            _pendingRootView = null;
+            _pendingRootDelegate = null;
+            return pair;
+        }
+        return null;
     }
 
     function setSettingsListener(cb as (Method() as Void)?) as Void {

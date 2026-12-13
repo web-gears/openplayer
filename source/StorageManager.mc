@@ -9,6 +9,13 @@ class StorageManager {
     private static const RECORD_DELIM = "\n";
     private static const MAX_PLAYLISTS_FREE = 1;
     private static const IS_PAID = true;
+    private static const TRACK_CHUNK_SIZE = 20;
+    private static const SYNCED_PREFIX = "st_";
+    private static const SYNCED_COUNT_KEY = "st_n";
+    private static const SYNCED_LEGACY_KEY = "synced_tracks_str";
+    private static const PENDING_PREFIX = "pt_";
+    private static const PENDING_COUNT_KEY = "pt_n";
+    private static const PENDING_LEGACY_KEY = "pending_sync_tracks_str";
 
     function initialize() {}
 
@@ -329,8 +336,7 @@ class StorageManager {
         purgeAllCachedAudio();
 
         Storage.deleteValue("sync_state");
-        Storage.deleteValue("synced_tracks_str");
-        Storage.deleteValue("synced_tracks");
+        clearSyncedTracks();
         Storage.deleteValue("sync_error_msg");
         Storage.deleteValue("sync_loading");
         Storage.deleteValue("current_playlist_index");
@@ -402,138 +408,648 @@ class StorageManager {
         return res;
     }
 
-    function saveSyncedTracks(tracks as Array) as Void {
-        var parts = [];
-        for (var i = 0; i < tracks.size(); i++) {
-            var t = tracks[i];
-            if (t != null) {
-                parts.add(encodeTrack(t));
+    private function clearExistingChunks(prefix as String, countKey as String) as Void {
+        var oldCount = Storage.getValue(countKey) as Number?;
+        if (oldCount != null && oldCount > 0) {
+            for (var i = 0; i < oldCount; i++) {
+                Storage.deleteValue(prefix + i.toString());
             }
+        }
+        Storage.deleteValue(countKey);
+    }
+
+    private function clearChunkedStore(prefix as String, countKey as String, legacyKey as String) as Void {
+        clearExistingChunks(prefix, countKey);
+        Storage.deleteValue(legacyKey);
+    }
+
+    function clearSyncedTracks() as Void {
+        clearChunkedStore(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        Storage.deleteValue("synced_tracks");
+    }
+
+    private function joinLines(lines as Array<String>) as String {
+        var res = "";
+        for (var i = 0; i < lines.size(); i++) {
+            if (i > 0) {
+                res = res + RECORD_DELIM;
+            }
+            res = res + lines[i];
+        }
+        return res;
+    }
+
+    private function splitChunkLines(chunkRaw as String?) as Array<String> {
+        var result = [] as Array<String>;
+        if (chunkRaw == null || chunkRaw.length() == 0) {
+            return result;
+        }
+        var parts = ScaleHelper.splitString(chunkRaw, RECORD_DELIM);
+        for (var i = 0; i < parts.size(); i++) {
+            var rec = parts[i] as String?;
+            if (rec != null && rec.length() > 0) {
+                result.add(rec);
+            }
+        }
+        return result;
+    }
+
+    private function ensureMigrated(prefix as String, countKey as String, legacyKey as String) as Number {
+        var legacy = Storage.getValue(legacyKey);
+        if (legacy != null) {
+            clearExistingChunks(prefix, countKey);
+            var chunkIdx = 0;
+            if (legacy instanceof String) {
+                var rem = legacy as String;
+                var chunkStr = "";
+                var inChunk = 0;
+                while (rem.length() > 0) {
+                    var nl = rem.find(RECORD_DELIM);
+                    var line = null;
+                    if (nl == null) {
+                        line = rem;
+                        rem = "";
+                    } else {
+                        line = rem.substring(0, nl);
+                        var nextRem = rem.substring(nl + 1, rem.length());
+                        rem = nextRem != null ? nextRem : "";
+                    }
+                    if (line == null || line.length() == 0) {
+                        continue;
+                    }
+                    if (inChunk > 0) {
+                        chunkStr = chunkStr + RECORD_DELIM;
+                    }
+                    chunkStr = chunkStr + line;
+                    inChunk++;
+                    if (inChunk >= TRACK_CHUNK_SIZE) {
+                        Storage.setValue(prefix + chunkIdx.toString(), chunkStr);
+                        chunkIdx++;
+                        chunkStr = "";
+                        inChunk = 0;
+                    }
+                }
+                if (inChunk > 0) {
+                    Storage.setValue(prefix + chunkIdx.toString(), chunkStr);
+                    chunkIdx++;
+                }
+            } else if (legacy instanceof Array) {
+                var arr = legacy as Array;
+                var chunkStr = "";
+                var inChunk = 0;
+                for (var i = 0; i < arr.size(); i++) {
+                    var item = arr[i];
+                    if (item == null) { continue; }
+                    var line = encodeTrack(item);
+                    if (line.length() == 0) { continue; }
+                    if (inChunk > 0) {
+                        chunkStr = chunkStr + RECORD_DELIM;
+                    }
+                    chunkStr = chunkStr + line;
+                    inChunk++;
+                    if (inChunk >= TRACK_CHUNK_SIZE) {
+                        Storage.setValue(prefix + chunkIdx.toString(), chunkStr);
+                        chunkIdx++;
+                        chunkStr = "";
+                        inChunk = 0;
+                    }
+                }
+                if (inChunk > 0) {
+                    Storage.setValue(prefix + chunkIdx.toString(), chunkStr);
+                    chunkIdx++;
+                }
+            }
+            if (chunkIdx > 0) {
+                Storage.setValue(countKey, chunkIdx);
+            }
+            Storage.deleteValue(legacyKey);
+            return chunkIdx;
+        }
+        var count = Storage.getValue(countKey) as Number?;
+        return (count != null && count > 0) ? count : 0;
+    }
+
+    private function appendEncodedLines(
+        newLines as Array<String>,
+        prefix as String,
+        countKey as String,
+        legacyKey as String
+    ) as Void {
+        if (newLines.size() == 0) {
+            return;
+        }
+        var count = ensureMigrated(prefix, countKey, legacyKey);
+        var buf = [] as Array<String>;
+        var writeIdx = count;
+        if (count > 0) {
+            var lastIdx = count - 1;
+            var lastRaw = Storage.getValue(prefix + lastIdx.toString()) as String?;
+            var existing = splitChunkLines(lastRaw);
+            for (var i = 0; i < existing.size(); i++) {
+                buf.add(existing[i]);
+            }
+            writeIdx = lastIdx;
         }
 
-        var encoded = "";
-        for (var i = 0; i < parts.size(); i++) {
-            if (i > 0) {
-                encoded = encoded + RECORD_DELIM;
-            }
-            encoded = encoded + parts[i];
+        for (var j = 0; j < newLines.size(); j++) {
+            buf.add(newLines[j]);
         }
-        Storage.setValue("synced_tracks_str", encoded);
+
+        var pos = 0;
+        var chunkBuf = [] as Array<String>;
+        while (pos < buf.size()) {
+            chunkBuf.add(buf[pos]);
+            pos++;
+            if (chunkBuf.size() >= TRACK_CHUNK_SIZE || pos == buf.size()) {
+                Storage.setValue(prefix + writeIdx.toString(), joinLines(chunkBuf));
+                writeIdx++;
+                chunkBuf = [] as Array<String>;
+            }
+        }
+        if (writeIdx > count) {
+            Storage.setValue(countKey, writeIdx);
+        }
+    }
+
+    private function parseTrackFields(rec as String) as Array? {
+        if (rec.length() == 0) {
+            return null;
+        }
+        var fields = ScaleHelper.splitString(rec, TRACK_DELIM);
+        var fc = fields.size();
+        if (fc < 6) {
+            return null;
+        }
+        var idStr = fields[0] as String?;
+        var trackServerId = fields[1] as String?;
+        var trackName = fields[2] as String?;
+        var trackAlbum = "Unknown Album";
+        var trackArtist = "Unknown Artist";
+        var trackDuration = 0;
+        var trackSize = 0;
+        var trackPlaylistId = "";
+
+        if (fc == 8) {
+            trackAlbum = fields[3] as String;
+            trackArtist = fields[4] as String;
+            var dur = (fields[5] as String).toNumber();
+            trackDuration = dur != null ? dur : 0;
+            var sz = (fields[6] as String).toNumber();
+            trackSize = sz != null ? sz : 0;
+            trackPlaylistId = fields[7] as String;
+        } else if (fc > 8) {
+            var dur = (fields[fc - 3] as String).toNumber();
+            trackDuration = dur != null ? dur : 0;
+            var sz = (fields[fc - 2] as String).toNumber();
+            trackSize = sz != null ? sz : 0;
+            trackPlaylistId = fields[fc - 1] as String;
+            trackAlbum = fields[fc - 5] as String;
+            trackArtist = fields[fc - 4] as String;
+            var rebuiltName = "";
+            for (var f = 2; f <= fc - 6; f++) {
+                if (f > 2) { rebuiltName = rebuiltName + " "; }
+                rebuiltName = rebuiltName + (fields[f] as String);
+            }
+            trackName = rebuiltName;
+        } else if (fc == 7) {
+            trackAlbum = fields[3] as String;
+            trackArtist = fields[4] as String;
+            var dur = (fields[5] as String).toNumber();
+            trackDuration = dur != null ? dur : 0;
+            var sz = (fields[6] as String).toNumber();
+            trackSize = sz != null ? sz : 0;
+        } else if (fc == 6) {
+            trackAlbum = fields[3] as String;
+            trackArtist = fields[4] as String;
+            var dur = (fields[5] as String).toNumber();
+            trackDuration = dur != null ? dur : 0;
+        }
+
+        if (trackServerId == null || trackServerId.length() == 0 ||
+            trackName == null || trackName.length() == 0) {
+            return null;
+        }
+        return [
+            idStr != null ? idStr : trackServerId,
+            trackServerId,
+            trackName,
+            trackAlbum.length() > 0 ? trackAlbum : "Unknown Album",
+            trackArtist.length() > 0 ? trackArtist : "Unknown Artist",
+            trackDuration,
+            trackSize,
+            trackPlaylistId
+        ];
+    }
+
+    private function parseTrackRecord(rec as String) as JellyfinTrack? {
+        var f = parseTrackFields(rec);
+        if (f == null) {
+            return null;
+        }
+        return new JellyfinTrack(
+            f[0],
+            f[1] as String,
+            f[2] as String,
+            f[3] as String,
+            f[4] as String,
+            f[5] as Number,
+            f[6] as Number,
+            f[7] as String
+        );
+    }
+
+    private function parseTrackRecordDict(rec as String) as Dictionary? {
+        var f = parseTrackFields(rec);
+        if (f == null) {
+            return null;
+        }
+        return {
+            "id" => f[0],
+            "serverId" => f[1],
+            "name" => f[2],
+            "albumName" => f[3],
+            "artistName" => f[4],
+            "durationSeconds" => f[5],
+            "downloadSize" => f[6],
+            "playlistId" => f[7]
+        };
+    }
+
+    private function extractTrackIdentity(rec as String) as Array? {
+        if (rec.length() == 0) {
+            return null;
+        }
+        var fields = ScaleHelper.splitString(rec, TRACK_DELIM);
+        var fc = fields.size();
+        if (fc < 6) {
+            return null;
+        }
+        var sid = fields[1] as String?;
+        if (sid == null || sid.length() == 0) {
+            return null;
+        }
+        var hasName = false;
+        if (fc <= 8) {
+            var n = fields[2] as String?;
+            hasName = (n != null && n.length() > 0);
+        } else {
+            for (var f = 2; f <= fc - 6; f++) {
+                var part = fields[f] as String?;
+                if (part != null && part.length() > 0) {
+                    hasName = true;
+                    break;
+                }
+            }
+        }
+        if (!hasName) {
+            return null;
+        }
+        var idStr = fields[0] as String?;
+        var resolvedId = idStr != null ? idStr : sid;
+        var pid = "";
+        var szVal = 0;
+        if (fc >= 8) {
+            var szParsed = (fields[fc - 2] as String).toNumber();
+            szVal = szParsed != null ? szParsed : 0;
+            pid = fields[fc - 1] as String;
+        } else if (fc == 7) {
+            var szParsed = (fields[6] as String).toNumber();
+            szVal = szParsed != null ? szParsed : 0;
+        }
+        return [resolvedId, sid, pid, szVal];
+    }
+
+    function saveSyncedTracks(tracks as Array) as Void {
+        var oldCount = Storage.getValue(SYNCED_COUNT_KEY) as Number?;
+        var chunkIdx = 0;
+        var chunkStr = "";
+        var inChunk = 0;
+        for (var i = 0; i < tracks.size(); i++) {
+            var t = tracks[i];
+            if (t == null) { continue; }
+            var line = encodeTrack(t);
+            if (line.length() == 0) { continue; }
+            if (inChunk > 0) {
+                chunkStr = chunkStr + RECORD_DELIM;
+            }
+            chunkStr = chunkStr + line;
+            inChunk++;
+            if (inChunk >= TRACK_CHUNK_SIZE) {
+                Storage.setValue(SYNCED_PREFIX + chunkIdx.toString(), chunkStr);
+                chunkIdx++;
+                chunkStr = "";
+                inChunk = 0;
+            }
+        }
+        if (inChunk > 0) {
+            Storage.setValue(SYNCED_PREFIX + chunkIdx.toString(), chunkStr);
+            chunkIdx++;
+        }
+        if (oldCount != null && oldCount > chunkIdx) {
+            for (var d = chunkIdx; d < oldCount; d++) {
+                Storage.deleteValue(SYNCED_PREFIX + d.toString());
+            }
+        }
+        if (chunkIdx > 0) {
+            Storage.setValue(SYNCED_COUNT_KEY, chunkIdx);
+        } else {
+            Storage.deleteValue(SYNCED_COUNT_KEY);
+        }
+        Storage.deleteValue(SYNCED_LEGACY_KEY);
     }
 
     function loadSyncedTracks() as Array {
         var tracks = [];
-        var raw = Storage.getValue("synced_tracks_str");
-
-        if (raw instanceof Array) {
-            var arr = raw as Array;
-            for (var i = 0; i < arr.size(); i++) {
-                var item = arr[i];
-                if (item instanceof JellyfinTrack) {
-                    tracks.add(item);
-                } else if (item instanceof Dictionary) {
-                    var dict = item as Dictionary;
-                    tracks.add(new JellyfinTrack(
-                        dict["id"],
-                        dict["serverId"] != null ? dict["serverId"].toString() : "",
-                        dict["name"] != null ? dict["name"].toString() : "",
-                        dict["albumName"] != null ? dict["albumName"].toString() : "Unknown Album",
-                        dict["artistName"] != null ? dict["artistName"].toString() : "Unknown Artist",
-                        dict["durationSeconds"] != null ? (dict["durationSeconds"] as Number) : 0,
-                        dict["downloadSize"] != null ? (dict["downloadSize"] as Number) : 0,
-                        dict["playlistId"] != null ? dict["playlistId"].toString() : ""
-                    ));
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var parsed = parseTrackRecord(lines[i]);
+                if (parsed != null) {
+                    tracks.add(parsed);
                 }
             }
-            return tracks;
         }
+        return tracks;
+    }
 
-        if (raw instanceof String) {
-            var encoded = raw as String;
-            if (encoded.length() > 0) {
-                var records = ScaleHelper.splitString(encoded, RECORD_DELIM);
-                for (var i = 0; i < records.size(); i++) {
-                    var rec = records[i];
-                    if (rec == null || rec.length() == 0) { continue; }
-                    var fields = ScaleHelper.splitString(rec, TRACK_DELIM);
-                    if (fields.size() >= 6) {
-                        var idStr = fields[0];
-                        var trackServerId = fields[1];
-                        var trackName = fields[2];
-                        var trackAlbum = "Unknown Album";
-                        var trackArtist = "Unknown Artist";
-                        var trackDuration = 0;
-                        var trackSize = 0;
-                        var trackPlaylistId = "";
-
-                        if (fields.size() == 8) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[6].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                            trackPlaylistId = fields[7];
-                        } else if (fields.size() > 8) {
-                            var dur = fields[fields.size() - 3].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[fields.size() - 2].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                            trackPlaylistId = fields[fields.size() - 1];
-                            trackAlbum = fields[fields.size() - 5];
-                            trackArtist = fields[fields.size() - 4];
-                            trackName = "";
-                            for (var f = 2; f <= fields.size() - 6; f++) {
-                                if (f > 2) { trackName = trackName + " "; }
-                                trackName = trackName + fields[f];
+    function upsertSyncedTrack(track as Dictionary) as Void {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var trackId = track["id"] != null ? track["id"].toString() : "";
+        if (trackId.length() > 0) {
+            for (var c = 0; c < count; c++) {
+                var key = SYNCED_PREFIX + c.toString();
+                var raw = Storage.getValue(key) as String?;
+                if (raw == null || raw.find(trackId + TRACK_DELIM) == null) {
+                    continue;
+                }
+                var lines = splitChunkLines(raw);
+                for (var i = 0; i < lines.size(); i++) {
+                    var ident = extractTrackIdentity(lines[i]);
+                    if (ident != null && (ident[0] as String).equals(trackId)) {
+                        var existing = parseTrackRecord(lines[i]);
+                        if (existing != null) {
+                            var pid = track["playlistId"] as String?;
+                            if (pid != null && pid.length() > 0) {
+                                existing.playlistId = pid;
                             }
-                        } else if (fields.size() == 7) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[6].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                        } else if (fields.size() == 6) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                        }
-
-                        if (trackPlaylistId == null) {
-                            trackPlaylistId = "";
-                        }
-
-                        if (trackServerId != null && trackServerId.length() > 0 &&
-                            trackName != null && trackName.length() > 0) {
-                            tracks.add(
-                                new JellyfinTrack(
-                                    idStr != null ? idStr : trackServerId,
-                                    trackServerId,
-                                    trackName,
-                                    (trackAlbum != null && trackAlbum.length() > 0) ? trackAlbum : "Unknown Album",
-                                    (trackArtist != null && trackArtist.length() > 0) ? trackArtist : "Unknown Artist",
-                                    trackDuration,
-                                    trackSize,
-                                    trackPlaylistId
-                                )
-                            );
+                            var name = track["name"] as String?;
+                            if (name != null) { existing.name = name; }
+                            var album = track["albumName"] as String?;
+                            if (album != null) { existing.albumName = album; }
+                            var artist = track["artistName"] as String?;
+                            if (artist != null) { existing.artistName = artist; }
+                            lines[i] = encodeTrack(existing);
+                            Storage.setValue(key, joinLines(lines));
+                            return;
                         }
                     }
                 }
             }
         }
+        appendEncodedLines([encodeTrack(track)], SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+    }
 
+    function getSyncedTrackCount() as Number {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var total = 0;
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                if (extractTrackIdentity(lines[i]) != null) {
+                    total++;
+                }
+            }
+        }
+        return total;
+    }
+
+    function loadSyncedTrackIds() as Dictionary {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var ids = {};
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident != null) {
+                    var tid = ident[0] as String;
+                    if (tid.length() > 0) {
+                        ids[tid] = true;
+                    }
+                }
+            }
+        }
+        return ids;
+    }
+
+    function getSyncedTrackCountsByPlaylist() as Dictionary {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var counts = {};
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident != null) {
+                    var pid = ident[2] as String;
+                    if (pid.length() > 0) {
+                        var cur = counts[pid] as Number?;
+                        counts[pid] = cur != null ? (cur + 1) : 1;
+                    }
+                }
+            }
+        }
+        return counts;
+    }
+
+    function getSyncedTrackCountForPlaylist(playlistId as String?) as Number {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var total = 0;
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                var tPid = ident[2] as String;
+                if (playlistId == null || tPid.equals(playlistId)) {
+                    total++;
+                }
+            }
+        }
+        return total;
+    }
+
+    function loadSyncedTracksForPlaylist(playlistId as String?) as Array {
+        if (playlistId == null) {
+            return loadSyncedTracks();
+        }
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var tracks = [];
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident != null && (ident[2] as String).equals(playlistId)) {
+                    var parsed = parseTrackRecord(lines[i]);
+                    if (parsed != null) {
+                        tracks.add(parsed);
+                    }
+                }
+            }
+        }
         return tracks;
     }
 
-    function reconcileSyncedTracks(pendingTracks as Array, selectedPlaylistIds as Array) as Void {
-        if (pendingTracks.size() == 0) {
-            return;
+    function loadSyncedTrackPageForPlaylist(playlistId as String?, pageStart as Number, pageSize as Number) as Dictionary {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var total = 0;
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                if (playlistId == null || (ident[2] as String).equals(playlistId)) {
+                    total++;
+                }
+            }
         }
 
-        var syncedTracks = loadSyncedTracks();
+        var clampedStart = pageStart;
+        if (clampedStart >= total && total > 0 && pageSize > 0) {
+            clampedStart = ((total - 1) / pageSize) * pageSize;
+        }
+        if (clampedStart < 0) {
+            clampedStart = 0;
+        }
+
+        var pageEnd = clampedStart + pageSize;
+        var pageTracks = [];
+        if (pageSize > 0 && clampedStart < total) {
+            var matchIdx = 0;
+            for (var c = 0; c < count; c++) {
+                if (matchIdx >= pageEnd) {
+                    break;
+                }
+                var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+                for (var i = 0; i < lines.size(); i++) {
+                    var ident = extractTrackIdentity(lines[i]);
+                    if (ident == null) { continue; }
+                    if (playlistId != null && !(ident[2] as String).equals(playlistId)) {
+                        continue;
+                    }
+                    if (matchIdx >= clampedStart && matchIdx < pageEnd) {
+                        var parsed = parseTrackRecord(lines[i]);
+                        if (parsed != null) {
+                            pageTracks.add(parsed);
+                        }
+                    }
+                    matchIdx++;
+                    if (matchIdx >= pageEnd) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        return {
+            "tracks" => pageTracks,
+            "total" => total,
+            "pageStart" => clampedStart
+        };
+    }
+
+    function scanSyncedPlaylistSummary() as Dictionary {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var uniqueIds = [];
+        var seenIds = {};
+        var countsById = {};
+        var totalTracks = 0;
+        var orphanCount = 0;
+
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                totalTracks++;
+                var pid = ident[2] as String;
+                if (pid.length() > 0 && !pid.equals("0")) {
+                    if (seenIds[pid] == null) {
+                        seenIds[pid] = true;
+                        uniqueIds.add(pid);
+                    }
+                    var cur = countsById[pid] as Number?;
+                    countsById[pid] = cur != null ? (cur + 1) : 1;
+                } else {
+                    orphanCount++;
+                }
+            }
+        }
+
+        return {
+            "uniqueIds" => uniqueIds,
+            "countsById" => countsById,
+            "totalTracks" => totalTracks,
+            "orphanCount" => orphanCount
+        };
+    }
+
+    function healOrphanPlaylistIds(fallbackId as String) as Boolean {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var anyChanged = false;
+        for (var c = 0; c < count; c++) {
+            var key = SYNCED_PREFIX + c.toString();
+            var lines = splitChunkLines(Storage.getValue(key) as String?);
+            var chunkChanged = false;
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                var pid = ident[2] as String;
+                if (pid.length() == 0 || pid.equals("0")) {
+                    var jt = parseTrackRecord(lines[i]);
+                    if (jt != null) {
+                        jt.playlistId = fallbackId;
+                        lines[i] = encodeTrack(jt);
+                        chunkChanged = true;
+                        anyChanged = true;
+                    }
+                }
+            }
+            if (chunkChanged) {
+                Storage.setValue(key, joinLines(lines));
+            }
+        }
+        return anyChanged;
+    }
+
+    function findTrackIndexByRefId(playlistId as String?, refIdStr as String) as Number {
+        var count = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var filteredIdx = 0;
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                var tPid = ident[2] as String;
+                if (playlistId != null && !tPid.equals(playlistId)) {
+                    continue;
+                }
+                var tid = ident[0] as String;
+                if (tid.length() > 0) {
+                    var storedRef = Storage.getValue("tr_" + tid) as String?;
+                    if (storedRef != null && storedRef.equals(refIdStr)) {
+                        return filteredIdx;
+                    }
+                }
+                filteredIdx++;
+            }
+        }
+        return -1;
+    }
+
+    private function reconcileSyncedChunksWithMap(pendingLineById as Dictionary, selectedPlaylistIds as Array) as Void {
+        if (pendingLineById.keys().size() == 0) {
+            return;
+        }
         var selected = {};
         for (var i = 0; i < selectedPlaylistIds.size(); i++) {
             var pid = selectedPlaylistIds[i];
@@ -542,101 +1058,112 @@ class StorageManager {
             }
         }
 
-        var pendingById = {};
-        for (var i = 0; i < pendingTracks.size(); i++) {
-            var pt = pendingTracks[i] as Dictionary?;
-            if (pt == null) { continue; }
-            var tid = pt["id"] != null ? pt["id"].toString() : "";
-            if (tid.length() > 0) {
-                pendingById[tid] = pt;
-            }
-            var sid = pt["serverId"] != null ? pt["serverId"].toString() : "";
-            if (sid.length() > 0) {
-                pendingById[sid] = pt;
-            }
-        }
+        var oldCount = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
+        var outBuf = [] as Array<String>;
+        var outChunkIdx = 0;
 
-        var keep = [];
-        for (var i = 0; i < syncedTracks.size(); i++) {
-            var item = syncedTracks[i];
-            if (item == null) { continue; }
-            var t = item instanceof JellyfinTrack ? item as JellyfinTrack : null;
-            if (t == null) {
-                if (item instanceof Dictionary) {
-                    var dict = item as Dictionary;
-                    t = new JellyfinTrack(
-                        dict["id"],
-                        dict["serverId"] != null ? dict["serverId"].toString() : "",
-                        dict["name"] != null ? dict["name"].toString() : "",
-                        dict["albumName"] != null ? dict["albumName"].toString() : "Unknown Album",
-                        dict["artistName"] != null ? dict["artistName"].toString() : "Unknown Artist",
-                        dict["durationSeconds"] != null ? (dict["durationSeconds"] as Number) : 0,
-                        dict["downloadSize"] != null ? (dict["downloadSize"] as Number) : 0,
-                        dict["playlistId"] != null ? dict["playlistId"].toString() : ""
-                    );
-                } else {
-                    continue;
-                }
-            }
+        for (var c = 0; c < oldCount; c++) {
+            var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var line = lines[i];
+                var ident = extractTrackIdentity(line);
+                if (ident == null) { continue; }
+                var tid = ident[0] as String;
+                var sid = ident[1] as String;
+                var tPid = ident[2] as String;
 
-            var tid = t.id != null ? t.id.toString() : "";
-            var sid = t.serverId != null ? t.serverId.toString() : "";
-            var pt = (tid.length() > 0 ? pendingById[tid] : null) as Dictionary?;
-            if (pt == null && sid.length() > 0) {
-                pt = pendingById[sid] as Dictionary?;
-            }
+                var pLine = (tid.length() > 0 ? pendingLineById[tid] : null) as String?;
+                if (pLine == null && sid.length() > 0) {
+                    pLine = pendingLineById[sid] as String?;
+                }
 
-            if (pt != null) {
-                // Canonical update from fresh Jellyfin pending tracks:
-                var pid = pt["playlistId"] as String?;
-                if (pid != null && pid.length() > 0) {
-                    t.playlistId = pid;
-                }
-                var name = pt["name"] as String?;
-                if (name != null && name.length() > 0) {
-                    t.name = sanitizeField(name);
-                }
-                var album = pt["albumName"] as String?;
-                if (album != null) {
-                    t.albumName = sanitizeField(album);
-                }
-                var artist = pt["artistName"] as String?;
-                if (artist != null) {
-                    t.artistName = sanitizeField(artist);
-                }
-                var dur = pt["durationSeconds"] as Number?;
-                if (dur != null && dur > 0) {
-                    t.durationSeconds = dur;
-                }
-                var sz = pt["downloadSize"] as Number?;
-                if (sz != null && sz > 0) {
-                    t.downloadSize = sz;
-                }
-                keep.add(t);
-            } else {
-                // Track was not in the pending batch from Jellyfin
-                var keepTrack = true;
-                if (t.playlistId != null && selected[t.playlistId] != null) {
-                    // It belonged to a playlist that was selected for this sync,
-                    // but is no longer present in that playlist on Jellyfin -> remove it
-                    keepTrack = false;
-                }
-                // If it belonged to a playlist that was NOT selected in this sync, keepTrack remains true!
-                // Its playlistId remains unchanged!
-                if (keepTrack) {
-                    keep.add(t);
-                } else {
+                if (pLine != null) {
+                    outBuf.add(pLine);
+                } else if (tPid.length() > 0 && selected[tPid] != null) {
                     if (tid.length() > 0) {
                         Storage.deleteValue("tr_" + tid);
                     }
                     if (sid.length() > 0 && !sid.equals(tid)) {
                         Storage.deleteValue("tr_" + sid);
                     }
+                } else {
+                    outBuf.add(line);
+                }
+
+                if (outBuf.size() >= TRACK_CHUNK_SIZE) {
+                    Storage.setValue(SYNCED_PREFIX + outChunkIdx.toString(), joinLines(outBuf));
+                    outChunkIdx++;
+                    outBuf = [] as Array<String>;
                 }
             }
         }
 
-        saveSyncedTracks(keep);
+        if (outBuf.size() > 0) {
+            Storage.setValue(SYNCED_PREFIX + outChunkIdx.toString(), joinLines(outBuf));
+            outChunkIdx++;
+        }
+        for (var d = outChunkIdx; d < oldCount; d++) {
+            Storage.deleteValue(SYNCED_PREFIX + d.toString());
+        }
+        if (outChunkIdx > 0) {
+            Storage.setValue(SYNCED_COUNT_KEY, outChunkIdx);
+        } else {
+            Storage.deleteValue(SYNCED_COUNT_KEY);
+        }
+        Storage.deleteValue(SYNCED_LEGACY_KEY);
+    }
+
+    function reconcileSyncedTracksFromPending(selectedPlaylistIds as Array, failedTrackIds as Dictionary?) as Void {
+        var ptCount = ensureMigrated(PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
+        if (ptCount == 0) {
+            return;
+        }
+        var pendingLineById = {};
+        for (var c = 0; c < ptCount; c++) {
+            var lines = splitChunkLines(Storage.getValue(PENDING_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var line = lines[i];
+                var ident = extractTrackIdentity(line);
+                if (ident == null) { continue; }
+                var tid = ident[0] as String;
+                var sid = ident[1] as String;
+                if (failedTrackIds != null) {
+                    if ((tid.length() > 0 && failedTrackIds[tid] != null) ||
+                        (sid.length() > 0 && failedTrackIds[sid] != null)) {
+                        continue;
+                    }
+                }
+                if (tid.length() > 0) {
+                    pendingLineById[tid] = line;
+                }
+                if (sid.length() > 0 && !sid.equals(tid)) {
+                    pendingLineById[sid] = line;
+                }
+            }
+        }
+        reconcileSyncedChunksWithMap(pendingLineById, selectedPlaylistIds);
+    }
+
+    function reconcileSyncedTracks(pendingTracks as Array, selectedPlaylistIds as Array) as Void {
+        if (pendingTracks.size() == 0) {
+            return;
+        }
+        var pendingLineById = {};
+        for (var i = 0; i < pendingTracks.size(); i++) {
+            var pt = pendingTracks[i] as Dictionary?;
+            if (pt == null) { continue; }
+            var line = encodeTrack(pt);
+            if (line.length() == 0) { continue; }
+            var tid = pt["id"] != null ? pt["id"].toString() : "";
+            var sid = pt["serverId"] != null ? pt["serverId"].toString() : "";
+            if (tid.length() > 0) {
+                pendingLineById[tid] = line;
+            }
+            if (sid.length() > 0 && !sid.equals(tid)) {
+                pendingLineById[sid] = line;
+            }
+        }
+        reconcileSyncedChunksWithMap(pendingLineById, selectedPlaylistIds);
     }
 
     private function obfuscate(str as String) as String {
@@ -676,113 +1203,93 @@ class StorageManager {
         return code != null ? code : -1;
     }
 
+    function getPendingSyncChunkCount() as Number {
+        return ensureMigrated(PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
+    }
+
+    function hasPendingSyncTracks() as Boolean {
+        var count = getPendingSyncChunkCount();
+        for (var c = 0; c < count; c++) {
+            var raw = Storage.getValue(PENDING_PREFIX + c.toString()) as String?;
+            if (raw != null && raw.length() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function loadPendingSyncChunk(chunkIdx as Number) as Array {
+        var tracks = [];
+        var lines = splitChunkLines(Storage.getValue(PENDING_PREFIX + chunkIdx.toString()) as String?);
+        for (var i = 0; i < lines.size(); i++) {
+            var dict = parseTrackRecordDict(lines[i]);
+            if (dict != null) {
+                tracks.add(dict);
+            }
+        }
+        return tracks;
+    }
+
     function loadPendingSyncTracks() as Array {
         var tracks = [];
-        var raw = Storage.getValue("pending_sync_tracks_str");
-        if (raw instanceof Array) {
-            return raw as Array;
-        }
-        if (raw instanceof String) {
-            var encoded = raw as String;
-            if (encoded.length() > 0) {
-                var records = ScaleHelper.splitString(encoded, RECORD_DELIM);
-                for (var i = 0; i < records.size(); i++) {
-                    var rec = records[i];
-                    if (rec == null || rec.length() == 0) { continue; }
-                    var fields = ScaleHelper.splitString(rec, TRACK_DELIM);
-                    if (fields.size() >= 6) {
-                        var idStr = fields[0];
-                        var trackServerId = fields[1];
-                        var trackName = fields[2];
-                        var trackAlbum = "Unknown Album";
-                        var trackArtist = "Unknown Artist";
-                        var trackDuration = 0;
-                        var trackSize = 0;
-                        var trackPlaylistId = "";
-
-                        if (fields.size() == 8) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[6].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                            trackPlaylistId = fields[7];
-                        } else if (fields.size() > 8) {
-                            var dur = fields[fields.size() - 3].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[fields.size() - 2].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                            trackPlaylistId = fields[fields.size() - 1];
-                            trackAlbum = fields[fields.size() - 5];
-                            trackArtist = fields[fields.size() - 4];
-                            trackName = "";
-                            for (var f = 2; f <= fields.size() - 6; f++) {
-                                if (f > 2) { trackName = trackName + " "; }
-                                trackName = trackName + fields[f];
-                            }
-                        } else if (fields.size() == 7) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                            var sz = fields[6].toNumber();
-                            trackSize = sz != null ? sz : 0;
-                        } else if (fields.size() == 6) {
-                            trackAlbum = fields[3];
-                            trackArtist = fields[4];
-                            var dur = fields[5].toNumber();
-                            trackDuration = dur != null ? dur : 0;
-                        }
-
-                        if (trackPlaylistId == null) {
-                            trackPlaylistId = "";
-                        }
-
-                        if (trackServerId != null && trackServerId.length() > 0 &&
-                            trackName != null && trackName.length() > 0) {
-                            tracks.add({
-                                "id" => idStr != null ? idStr : trackServerId,
-                                "serverId" => trackServerId,
-                                "name" => trackName,
-                                "albumName" => (trackAlbum != null && trackAlbum.length() > 0) ? trackAlbum : "Unknown Album",
-                                "artistName" => (trackArtist != null && trackArtist.length() > 0) ? trackArtist : "Unknown Artist",
-                                "durationSeconds" => trackDuration,
-                                "downloadSize" => trackSize,
-                                "playlistId" => trackPlaylistId
-                            });
-                        }
-                    }
+        var count = ensureMigrated(PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(PENDING_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var dict = parseTrackRecordDict(lines[i]);
+                if (dict != null) {
+                    tracks.add(dict);
                 }
             }
         }
         return tracks;
     }
 
+    function countPendingTracksToDownload(localIds as Dictionary, maxSizeBytes as Number) as Number {
+        var count = ensureMigrated(PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
+        var toDownload = 0;
+        var counted = {};
+        for (var c = 0; c < count; c++) {
+            var lines = splitChunkLines(Storage.getValue(PENDING_PREFIX + c.toString()) as String?);
+            for (var i = 0; i < lines.size(); i++) {
+                var ident = extractTrackIdentity(lines[i]);
+                if (ident == null) { continue; }
+                var tid = ident[0] as String;
+                if (tid.length() > 0 && (localIds[tid] != null || counted[tid] != null)) {
+                    continue;
+                }
+                var sz = ident[3] as Number;
+                if (sz > maxSizeBytes) {
+                    continue;
+                }
+                if (tid.length() > 0) {
+                    counted[tid] = true;
+                }
+                toDownload++;
+            }
+        }
+        return toDownload;
+    }
+
     function clearPendingSyncTracks() as Void {
-        Storage.deleteValue("pending_sync_tracks_str");
+        clearChunkedStore(PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
     }
 
     function initPendingSyncTracks() as Void {
-        Storage.setValue("pending_sync_tracks_str", "");
+        clearPendingSyncTracks();
     }
 
     function appendPendingSyncTracks(tracks as Array) as Void {
-        var pageEncoded = "";
+        var lines = [] as Array<String>;
         for (var i = 0; i < tracks.size(); i++) {
-            if (i > 0) { pageEncoded = pageEncoded + RECORD_DELIM; }
-            pageEncoded = pageEncoded + encodeTrack(tracks[i]);
+            var t = tracks[i];
+            if (t == null) { continue; }
+            var encoded = encodeTrack(t);
+            if (encoded.length() > 0) {
+                lines.add(encoded);
+            }
         }
-        if (pageEncoded.length() == 0) { return; }
-
-        var existing = Storage.getValue("pending_sync_tracks_str");
-        var combined = "";
-        if (existing != null && existing.length() > 0) {
-            combined = existing + RECORD_DELIM + pageEncoded;
-        } else {
-            combined = pageEncoded;
-        }
-        Storage.setValue("pending_sync_tracks_str", combined);
+        appendEncodedLines(lines, PENDING_PREFIX, PENDING_COUNT_KEY, PENDING_LEGACY_KEY);
     }
 
     private function encodeTrack(t) as String {

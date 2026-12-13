@@ -1,5 +1,6 @@
 import Toybox.WatchUi;
 import Toybox.Lang;
+import Toybox.Timer;
 
 module OpenPlayerOptionsFlow {
     function pushOptions() as Void {
@@ -11,6 +12,7 @@ module OpenPlayerOptionsFlow {
 class OptionsMenu extends WatchUi.Menu2 {
     private var _pendingPop as Boolean = false;
     private var _builtRevision as Number = -1;
+    private var _transitionTimer as Timer.Timer? = null;
 
     function initialize() {
         Menu2.initialize({:title => UiHelper.loadStr($.Rez.Strings.labelOptions)});
@@ -48,7 +50,7 @@ class OptionsMenu extends WatchUi.Menu2 {
             null
         ));
 
-        var syncedCount = storage.loadSyncedTracks().size();
+        var syncedCount = storage.getSyncedTrackCount();
         addItem(new WatchUi.IconMenuItem(
             UiHelper.loadStr($.Rez.Strings.labelClearDownloads),
             Lang.format(UiHelper.loadStr($.Rez.Strings.tracksCount), [syncedCount.toString()]),
@@ -70,16 +72,40 @@ class OptionsMenu extends WatchUi.Menu2 {
         _pendingPop = true;
     }
 
+    private function stopTransitionTimer() as Void {
+        if (_transitionTimer != null) {
+            (_transitionTimer as Timer.Timer).stop();
+            _transitionTimer = null;
+        }
+    }
+
     function onShow() as Void {
+        stopTransitionTimer();
         if (_pendingPop || getApp().consumeReturnToPlaylists()) {
             _pendingPop = false;
-            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            _transitionTimer = new Timer.Timer();
+            (_transitionTimer as Timer.Timer).start(method(:onDeferredPop), 50, false);
             return;
         }
         if (_builtRevision != getApp().getLibraryRevision()) {
-            var refreshed = new OptionsMenu();
-            WatchUi.switchToView(refreshed, new OptionsMenuDelegate(refreshed), WatchUi.SLIDE_IMMEDIATE);
+            _transitionTimer = new Timer.Timer();
+            (_transitionTimer as Timer.Timer).start(method(:onDeferredRefresh), 50, false);
         }
+    }
+
+    function onHide() as Void {
+        stopTransitionTimer();
+    }
+
+    function onDeferredPop() as Void {
+        _transitionTimer = null;
+        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+    }
+
+    function onDeferredRefresh() as Void {
+        _transitionTimer = null;
+        var refreshed = new OptionsMenu();
+        UiHelper.replaceTopMenu(refreshed, new OptionsMenuDelegate(refreshed));
     }
 }
 

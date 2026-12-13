@@ -431,7 +431,7 @@ class DelegateFlowTests {
     static function testPlaybackPlaylistsMenuStates(logger as Test.Logger) as Boolean {
         var storage = new StorageManager();
         Application.Storage.deleteValue("jellyfin_token");
-        Application.Storage.deleteValue("synced_tracks_str");
+        storage.clearSyncedTracks();
 
         var unauthMenu = new PlaybackPlaylistsMenu();
         Test.assertMessage(unauthMenu.findItemById(:connect) != -1, "Unauthenticated Playlists menu should show :connect");
@@ -451,7 +451,7 @@ class DelegateFlowTests {
         Test.assertEqualMessage(popMenu.findItemById(:sync), -1, "Populated Playlists menu must not duplicate :sync");
 
         Application.Storage.deleteValue("jellyfin_token");
-        Application.Storage.deleteValue("synced_tracks_str");
+        storage.clearSyncedTracks();
         return true;
     }
 
@@ -484,7 +484,7 @@ class DelegateFlowTests {
         Test.assertMessage(page1.findItemById("trk_44") != -1, "Page 1 should include trk_44");
         Test.assertEqualMessage(page1.findItemById(:next_page), -1, "Last page must not have :next_page");
 
-        Application.Storage.deleteValue("synced_tracks_str");
+        storage.clearSyncedTracks();
         return true;
     }
 
@@ -596,7 +596,7 @@ class DelegateFlowTests {
         Test.assertEqualMessage(healed.size(), 1, "Existing track should remain after no-op reconcile");
         Test.assertEqualMessage((healed[0] as JellyfinTrack).playlistId, "p1", "No-op reconcile should update playlistId to p1");
 
-        Application.Storage.deleteValue("synced_tracks_str");
+        storage.clearSyncedTracks();
         Application.Storage.deleteValue("pending_response_code");
         Application.Storage.deleteValue("pending_playlist_ids");
         Application.Storage.deleteValue("pending_playlist_names");
@@ -703,6 +703,302 @@ class DelegateFlowTests {
         Test.assertEqualMessage(storage.getPreferredBitrate(1800), 192000, "Explicit 192 bitrate should override duration heuristic");
         Application.Properties.setValue("audio_bitrate", 0);
 
+        return true;
+    }
+
+    // Tier 2: Test root-view transition coordination, deferred Menu2 onShow/onHide lifecycle, and SettingsWizardFlow flags
+    (:test)
+    static function testRootReloadCoordinationAndMenu2DeferredLifecycle(logger as Test.Logger) as Boolean {
+        var app = getApp();
+
+        app.setRootActive(true);
+        Test.assertEqualMessage(app.isRootActive(), true, "isRootActive should reflect setRootActive(true)");
+        app.setRootActive(false);
+        Test.assertEqualMessage(app.isRootActive(), false, "isRootActive should reflect setRootActive(false)");
+
+        var dummyView = new WatchUi.Menu2({:title => "Pending"});
+        var dummyDelegate = new WatchUi.Menu2InputDelegate();
+        app.requestRootReload();
+        app.setPendingRootScreen(dummyView, dummyDelegate);
+        Test.assertEqualMessage(app.consumeRootReload(), false, "setPendingRootScreen should clear pending root reload flag");
+
+        var pendingPair = app.consumePendingRootScreen();
+        Test.assertMessage(pendingPair != null, "consumePendingRootScreen should return stored view/delegate pair");
+        Test.assertMessage(app.consumePendingRootScreen() == null, "consumePendingRootScreen should clear stored pair on first read");
+
+        app.setPendingRootScreen(dummyView, dummyDelegate);
+        app.requestRootReload();
+        Test.assertMessage(app.consumePendingRootScreen() == null, "requestRootReload should clear pending root screen");
+        Test.assertEqualMessage(app.consumeRootReload(), true, "consumeRootReload should return true after requestRootReload");
+        Test.assertEqualMessage(app.consumeRootReload(), false, "consumeRootReload should clear flag on first read");
+
+        // Verify Menu2 subclasses schedule and cleanly cancel deferred timers in onShow/onHide
+        var storage = new StorageManager();
+        storage.setAuthToken("tok_menu2_test");
+        Application.Storage.setValue("synced_tracks_str", "t1|s1|Song 1|Alb|Art|120|1024|pl_m2");
+
+        var playlistsMenu = new PlaybackPlaylistsMenu();
+        var optionsMenu = new OptionsMenu();
+        var tracksMenu = new PlaylistTracksMenu("pl_m2", "Test List", 0);
+        var removeMenu = new RemoveTrackMenu("pl_m2", 0);
+
+        app.bumpLibraryRevision();
+        playlistsMenu.onShow();
+        playlistsMenu.onHide();
+
+        optionsMenu.onShow();
+        optionsMenu.onHide();
+
+        tracksMenu.onShow();
+        tracksMenu.onHide();
+
+        tracksMenu.markPendingPop();
+        tracksMenu.onShow();
+        tracksMenu.onHide();
+
+        removeMenu.markPendingPop();
+        removeMenu.onShow();
+        removeMenu.onHide();
+
+        var flow = new SettingsWizardFlow();
+        Test.assertEqualMessage(flow.shouldShowPlaybackOnFinish(), false, "Default showPlaybackOnFinish should be false");
+        Test.assertEqualMessage(flow.shouldReturnToPlaybackOnCancel(), false, "Default returnToPlaybackOnCancel should be false");
+        flow.setShowPlaybackOnFinish(true);
+        flow.setReturnToPlaybackOnCancel(true);
+        Test.assertEqualMessage(flow.shouldShowPlaybackOnFinish(), true, "setShowPlaybackOnFinish(true) should persist");
+        Test.assertEqualMessage(flow.shouldReturnToPlaybackOnCancel(), true, "setReturnToPlaybackOnCancel(true) should persist");
+
+        app.clearReturnToPlaylists();
+        Application.Storage.deleteValue("jellyfin_token");
+        storage.clearSyncedTracks();
+        return true;
+    }
+
+    // Tier 2: Test chunked track storage migration, upsert, chunked sync planning/reconciliation, and cancel revision bump
+    (:test)
+    static function testChunkedStorageAndLowMemorySyncReconcile(logger as Test.Logger) as Boolean {
+        var storage = new StorageManager();
+        storage.clearSyncedTracks();
+        storage.clearPendingSyncTracks();
+
+        // 1. Legacy migration of 25 tracks -> 2 chunks (20 + 5) and removal of legacy key
+        var legacy = "";
+        for (var i = 0; i < 25; i++) {
+            if (i > 0) {
+                legacy = legacy + "\n";
+            }
+            var pid = (i == 0) ? "0" : ((i < 20) ? "pl_sel" : "pl_unsel");
+            legacy = legacy + "tr_id_" + i + "|srv_" + i + "|Track " + i + "|Alb|Art|180|1024|" + pid;
+        }
+        Application.Storage.setValue("synced_tracks_str", legacy);
+
+        Test.assertEqualMessage(storage.getSyncedTrackCount(), 25, "Legacy migration should count 25 synced tracks");
+        Test.assertMessage(Application.Storage.getValue("synced_tracks_str") == null, "Legacy key must be removed after migration");
+        Test.assertEqualMessage(Application.Storage.getValue("st_n") as Number, 2, "25 tracks must migrate into 2 chunks");
+        Test.assertMessage(Application.Storage.getValue("st_0") != null, "Chunk st_0 must exist");
+        Test.assertMessage(Application.Storage.getValue("st_1") != null, "Chunk st_1 must exist");
+
+        // Verify PlaybackLibrary summary + orphan healing
+        storage.savePlaylists([
+            new JellyfinPlaylist("pl_sel", "Selected Mix", 19),
+            new JellyfinPlaylist("pl_unsel", "Unselected Mix", 5)
+        ]);
+        var summaryBeforeHeal = storage.scanSyncedPlaylistSummary();
+        Test.assertEqualMessage(summaryBeforeHeal["orphanCount"] as Number, 1, "Track 0 with pid=0 should count as 1 orphan");
+        Test.assertEqualMessage(storage.healOrphanPlaylistIds("pl_sel"), true, "healOrphanPlaylistIds should repair orphan pid");
+        var playlistsSummary = PlaybackLibrary.loadPlaylistsSummaryAndHeal(storage);
+        Test.assertEqualMessage(playlistsSummary.size(), 2, "Summary should list both playlists");
+
+        // 2. upsertSyncedTrack in-place update in chunk 0 + appends rolling over to chunk 2 (>40 tracks)
+        storage.upsertSyncedTrack({
+            "id" => "tr_id_0",
+            "serverId" => "srv_0",
+            "name" => "Track 0 Updated",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 180,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        Test.assertEqualMessage(storage.getSyncedTrackCount(), 25, "In-place upsert must not duplicate track count");
+        var page0 = storage.loadSyncedTrackPageForPlaylist("pl_sel", 0, 10);
+        var page0Tracks = page0["tracks"] as Array;
+        Test.assertEqualMessage(page0["total"] as Number, 20, "pl_sel should have 20 tracks");
+        Test.assertEqualMessage((page0Tracks[0] as JellyfinTrack).name, "Track 0 Updated", "In-place upsert should update track name");
+
+        // Clamp page beyond end and test findTrackIndexByRefId
+        var clampedPage = storage.loadSyncedTrackPageForPlaylist("pl_sel", 100, 10);
+        Test.assertEqualMessage(clampedPage["pageStart"] as Number, 10, "Out-of-bounds pageStart should clamp to 10");
+        Application.Storage.setValue("tr_tr_id_0", "ref_abc_0");
+        Test.assertEqualMessage(storage.findTrackIndexByRefId("pl_sel", "ref_abc_0"), 0, "findTrackIndexByRefId should match tr_tr_id_0 at index 0");
+
+        for (var j = 25; j < 41; j++) {
+            storage.upsertSyncedTrack({
+                "id" => "tr_id_" + j,
+                "serverId" => "srv_" + j,
+                "name" => "Track " + j,
+                "albumName" => "Alb",
+                "artistName" => "Art",
+                "durationSeconds" => 200,
+                "downloadSize" => 2048,
+                "playlistId" => "pl_sel"
+            });
+        }
+        Test.assertEqualMessage(storage.getSyncedTrackCount(), 41, "Appending 16 tracks should reach 41 synced tracks");
+        Test.assertEqualMessage(Application.Storage.getValue("st_n") as Number, 3, "41 tracks must span 3 chunks");
+
+        // 3. Chunked pending tracks (25 tracks: 1 existing updated, 1 oversized skipped, 1 duplicate skipped, 1 failed skipped)
+        storage.initPendingSyncTracks();
+        Test.assertEqualMessage(storage.hasPendingSyncTracks(), false, "Empty pending store should report false");
+        Application.Storage.setValue("tr_tr_id_1", "ref_drop_removed");
+        Application.Storage.setValue("tr_tr_id_new_fail", "ref_drop_fail");
+        var pendingBatch = [];
+        // Existing kept track tr_id_0 with updated title
+        pendingBatch.add({
+            "id" => "tr_id_0",
+            "serverId" => "srv_0",
+            "name" => "Track 0 Server Canonical",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 180,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        // Brand new track to download (valid)
+        pendingBatch.add({
+            "id" => "tr_id_new_ok",
+            "serverId" => "srv_new_ok",
+            "name" => "New Track OK",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 210,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        // Duplicate of tr_id_new_ok
+        pendingBatch.add({
+            "id" => "tr_id_new_ok",
+            "serverId" => "srv_new_ok",
+            "name" => "New Track OK",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 210,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        // Oversized new track (exceeds 52428800)
+        pendingBatch.add({
+            "id" => "tr_id_oversized",
+            "serverId" => "srv_oversized",
+            "name" => "Huge Track",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 3600,
+            "downloadSize" => 60000000,
+            "playlistId" => "pl_sel"
+        });
+        // Add remaining existing tracks tr_id_2..tr_id_19 plus tr_id_new_fail -> total 23 pending items (2 chunks)
+        for (var k = 2; k <= 19; k++) {
+            pendingBatch.add({
+                "id" => "tr_id_" + k,
+                "serverId" => "srv_" + k,
+                "name" => "Track " + k,
+                "albumName" => "Alb",
+                "artistName" => "Art",
+                "durationSeconds" => 180,
+                "downloadSize" => 1024,
+                "playlistId" => "pl_sel"
+            });
+        }
+        pendingBatch.add({
+            "id" => "tr_id_new_fail",
+            "serverId" => "srv_new_fail",
+            "name" => "Track Fail",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 180,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        storage.appendPendingSyncTracks(pendingBatch);
+
+        Test.assertEqualMessage(storage.hasPendingSyncTracks(), true, "Populated pending store should report true");
+        Test.assertEqualMessage(storage.getPendingSyncChunkCount(), 2, "23 pending tracks must span 2 chunks");
+        Test.assertEqualMessage(storage.loadPendingSyncChunk(0).size(), 20, "First pending chunk should have 20 items");
+        Test.assertEqualMessage(storage.loadPendingSyncChunk(1).size(), 3, "Second pending chunk should have 3 items");
+
+        var localIds = storage.loadSyncedTrackIds();
+        // Pre-existing tr_id_new_fail in local synced list to verify failed removal below as well
+        storage.upsertSyncedTrack({
+            "id" => "tr_id_new_fail",
+            "serverId" => "srv_new_fail",
+            "name" => "Track Fail",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 180,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+        // Count should include tr_id_new_ok and tr_id_new_fail (2), skipping duplicate, oversized, and already-local tracks
+        Test.assertEqualMessage(storage.countPendingTracksToDownload(localIds, 52428800), 2, "countPendingTracksToDownload must skip local, duplicate, and oversized tracks");
+
+        // Simulate successful download of tr_id_new_ok before finalize reconcile
+        storage.upsertSyncedTrack({
+            "id" => "tr_id_new_ok",
+            "serverId" => "srv_new_ok",
+            "name" => "New Track OK",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 210,
+            "downloadSize" => 1024,
+            "playlistId" => "pl_sel"
+        });
+
+        // 4. Reconcile pl_sel: keeps tr_id_0 (updated name) + tr_id_2..19 + tr_id_new_ok (20), drops tr_id_1 + tr_id_25..40 + failed tr_id_new_fail, keeps pl_unsel (5)
+        storage.reconcileSyncedTracksFromPending(["pl_sel"], {"tr_id_new_fail" => true});
+        var countsAfter = storage.getSyncedTrackCountsByPlaylist();
+        Test.assertEqualMessage(countsAfter["pl_unsel"] as Number, 5, "Unselected playlist pl_unsel tracks must remain intact");
+        Test.assertEqualMessage(countsAfter["pl_sel"] as Number, 20, "Selected playlist pl_sel should have 20 kept tracks after reconcile");
+        Test.assertMessage(Application.Storage.getValue("tr_tr_id_1") == null, "Removed track tr_ key must be deleted");
+        Test.assertMessage(Application.Storage.getValue("tr_tr_id_new_fail") == null, "Failed track tr_ key must be deleted");
+        var checkPage0 = storage.loadSyncedTrackPageForPlaylist("pl_sel", 0, 5);
+        Test.assertEqualMessage(((checkPage0["tracks"] as Array)[0] as JellyfinTrack).name, "Track 0 Server Canonical", "Reconcile should apply canonical pending metadata");
+
+        // 5. Verify SyncFlowController cancel bumps library revision so partial sync playlists show up immediately
+        var revBeforeCancel = getApp().getLibraryRevision();
+        var syncCtrl = new SyncFlowController();
+        syncCtrl.cancelBackgroundDownload();
+        Test.assertMessage(getApp().getLibraryRevision() > revBeforeCancel, "cancelBackgroundDownload should bump library revision");
+        storage.clearCancelRequested();
+
+        // Full cleanup
+        Application.Storage.deleteValue("tr_tr_id_0");
+        Application.Storage.deleteValue("tr_tr_id_1");
+        Application.Storage.deleteValue("tr_tr_id_new_fail");
+        Application.Storage.deleteValue("cached_playlists");
+        Application.Storage.deleteValue("sync_state");
+        storage.clearSyncedTracks();
+        storage.clearPendingSyncTracks();
+        return true;
+    }
+
+    // Tier 2: Test QR pairing session ID generation uses valid alphabet and high entropy
+    (:test)
+    static function testGenerateSessionIdRandomness(logger as Test.Logger) as Boolean {
+        var flow = new SettingsWizardFlow();
+        var allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        var seen = {};
+        for (var i = 0; i < 100; i++) {
+            var id = flow.generateSessionId();
+            Test.assertEqualMessage(id.length(), 6, "Session ID must be 6 characters");
+            for (var j = 0; j < id.length(); j++) {
+                var ch = id.substring(j, j + 1);
+                Test.assertMessage(allowed.find(ch) != null, "Session ID char must be alphanumeric uppercase");
+            }
+            seen[id] = true;
+        }
+        // Old timer-based generator could only produce ~36 distinct values.
+        Test.assertMessage(seen.size() > 36, "100 generated session IDs should have > 36 distinct values");
         return true;
     }
 }

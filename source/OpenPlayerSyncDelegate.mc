@@ -7,9 +7,14 @@ import Toybox.System;
 class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
     private var _storage as StorageManager;
     private var _client as JellyfinClient;
-    private var _currentTrackIndex as Number = 0;
-    
-    private var _syncTracksQueue as Array<Dictionary> = [];
+    private var _pendingChunkCount as Number = 0;
+    private var _currentChunkIdx as Number = 0;
+    private var _currentChunkTracks as Array = [];
+    private var _currentChunkPos as Number = 0;
+    private var _currentTrack as Dictionary? = null;
+    private var _localIds as Dictionary = {};
+    private var _totalToDownload as Number = 0;
+    private var _downloadedIndex as Number = 0;
     private var _lastSentProgress as Number = -1;
     private var _syncInProgress as Boolean = false;
     private var _retryCount as Number = 0;
@@ -21,9 +26,19 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         SyncDelegate.initialize();
         _storage = new StorageManager();
         _client = new JellyfinClient(_storage);
+        resetSyncState();
+    }
+
+    private function resetSyncState() as Void {
         _lastSentProgress = -1;
-        _syncTracksQueue = [];
-        _currentTrackIndex = 0;
+        _pendingChunkCount = 0;
+        _currentChunkIdx = 0;
+        _currentChunkTracks = [];
+        _currentChunkPos = 0;
+        _currentTrack = null;
+        _localIds = {};
+        _totalToDownload = 0;
+        _downloadedIndex = 0;
         _syncInProgress = false;
         _retryCount = 0;
         _failedTrackIds = {};
@@ -34,9 +49,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             System.println("SYNC: onStartSync re-entry blocked");
             return;
         }
+        resetSyncState();
         _syncInProgress = true;
         System.println("SYNC: onStartSync");
-        _failedTrackIds = {};
         var token = _storage.getAuthToken();
         if (token == null || token.length() == 0) {
             System.println("SYNC: no token, re-auth");
@@ -45,9 +60,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        var pendingTracks = _storage.loadPendingSyncTracks();
-        System.println("SYNC: pending tracks loaded=" + pendingTracks.size());
-        if (pendingTracks.size() == 0) {
+        _pendingChunkCount = _storage.getPendingSyncChunkCount();
+        System.println("SYNC: pending chunks=" + _pendingChunkCount);
+        if (_pendingChunkCount == 0) {
             System.println("SYNC: no pending tracks");
             _storage.saveSyncProgressDict({
                 "phase" => "complete",
@@ -60,34 +75,18 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             return;
         }
 
-        _syncTracksQueue = [];
-        var localTracks = _storage.loadSyncedTracks();
-        var localIds = {};
-        for (var i = 0; i < localTracks.size(); i++) {
-            var t = localTracks[i] as JellyfinTrack;
-            if (t.id != null) {
-                localIds[t.id.toString()] = true;
-            }
-        }
+        _localIds = _storage.loadSyncedTrackIds();
+        _totalToDownload = _storage.countPendingTracksToDownload(_localIds, MAX_TRACK_SIZE_BYTES);
+        System.println("SYNC: toDownload=" + _totalToDownload);
 
-        for (var i = 0; i < pendingTracks.size(); i++) {
-            var track = pendingTracks[i] as Dictionary;
-            var trackId = track["id"] != null ? track["id"].toString() : "";
-            if (localIds[trackId] == null) {
-                _syncTracksQueue.add(track);
-            }
-        }
-        System.println("SYNC: toDownload=" + _syncTracksQueue.size());
-
-        _currentTrackIndex = 0;
         _storage.saveSyncProgressDict({
             "phase" => "downloading",
             "percent" => 0,
             "current" => 0,
-            "total" => _syncTracksQueue.size()
+            "total" => _totalToDownload
         });
 
-        if (_syncTracksQueue.size() > 0) {
+        if (_totalToDownload > 0) {
             downloadNextTrack();
         } else {
             System.println("SYNC: nothing to download, finalizing");
@@ -101,6 +100,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             onStartSync();
         } else {
             _syncInProgress = false;
+            _currentChunkTracks = [];
+            _currentTrack = null;
+            _localIds = {};
             Communications.notifySyncComplete(null);
         }
     }
@@ -110,81 +112,74 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             System.println("SYNC: cancel requested");
             _storage.clearCancelRequested();
             _storage.clearSyncProgress();
+            _currentChunkTracks = [];
+            _currentTrack = null;
+            _localIds = {};
             _syncInProgress = false;
             Communications.notifySyncComplete(null);
             return;
         }
 
-        while (_currentTrackIndex < _syncTracksQueue.size()) {
-            var candidate = _syncTracksQueue[_currentTrackIndex];
-            if (candidate == null || candidate["serverId"] == null) {
-                System.println("SYNC: skipping null track at " + _currentTrackIndex);
-                _currentTrackIndex++;
+        var candidate = null as Dictionary?;
+        while (true) {
+            if (_currentChunkPos >= _currentChunkTracks.size()) {
+                _currentChunkTracks = [];
+                _currentChunkPos = 0;
+                if (_currentChunkIdx >= _pendingChunkCount) {
+                    break;
+                }
+                _currentChunkTracks = _storage.loadPendingSyncChunk(_currentChunkIdx);
+                _currentChunkIdx++;
                 continue;
             }
-            var dSize = getTrackValueNum(candidate, "downloadSize");
+            var item = _currentChunkTracks[_currentChunkPos] as Dictionary?;
+            _currentChunkPos++;
+            if (item == null || item["serverId"] == null) {
+                continue;
+            }
+            var tid = item["id"] != null ? item["id"].toString() : "";
+            if (tid.length() > 0 && _localIds[tid] != null) {
+                continue;
+            }
+            var dSize = getTrackValueNum(item, "downloadSize");
             if (dSize != null && dSize > MAX_TRACK_SIZE_BYTES) {
                 System.println("SYNC: skipping oversized track " + dSize + " bytes");
-                _currentTrackIndex++;
                 continue;
             }
+            candidate = item;
             break;
         }
-        
-        if (_currentTrackIndex >= _syncTracksQueue.size()) {
+
+        if (candidate == null) {
             System.println("SYNC: all tracks downloaded, finalizing");
             finalizeSync();
             return;
         }
 
-        var cachedDict = _syncTracksQueue[_currentTrackIndex];
-        var progress = ((_currentTrackIndex.toFloat() / _syncTracksQueue.size()) * 100).toNumber();
+        _currentTrack = candidate;
+        var denom = _totalToDownload > 0 ? _totalToDownload : 1;
+        var progress = ((_downloadedIndex.toFloat() / denom) * 100).toNumber();
+        if (progress > 99) {
+            progress = 99;
+        }
 
         _storage.saveSyncProgressDict({
-            "current" => _currentTrackIndex + 1,
-            "total" => _syncTracksQueue.size(),
+            "current" => _downloadedIndex + 1,
+            "total" => _totalToDownload,
             "phase" => "downloading",
             "percent" => progress
         });
-        
-        if (progress != _lastSentProgress && (progress % 5 == 0 || _currentTrackIndex == 0)) {
+
+        if (progress != _lastSentProgress && (progress % 5 == 0 || _downloadedIndex == 0)) {
             _lastSentProgress = progress;
             Communications.notifySyncProgress(progress);
         }
-        
-        var dur = getTrackValueNum(cachedDict, "durationSeconds");
-        var bitrate = _storage.getPreferredBitrate(dur);
-        System.println("SYNC: downloading track " + (_currentTrackIndex + 1) + "/" + _syncTracksQueue.size() + " bitrate=" + bitrate);
-        _retryCount = 0;
-        _client.downloadAndSaveTrack(cachedDict["serverId"] as String, method(:onTrackDownloaded), bitrate);
-    }
 
-    private function commitTrackToSyncedList(track as Dictionary) as Void {
-        var trackId = track["id"] != null ? track["id"].toString() : "";
-        var synced = _storage.loadSyncedTracks();
-        var exists = false;
-        for (var i = 0; i < synced.size(); i++) {
-            var t = synced[i] as JellyfinTrack;
-            if (t != null && t.id != null && t.id.toString().equals(trackId)) {
-                exists = true;
-                var pid = track["playlistId"] as String?;
-                if (pid != null && pid.length() > 0) {
-                    t.playlistId = pid;
-                }
-                var name = track["name"] as String?;
-                if (name != null) { t.name = name; }
-                var album = track["albumName"] as String?;
-                if (album != null) { t.albumName = album; }
-                var artist = track["artistName"] as String?;
-                if (artist != null) { t.artistName = artist; }
-                break;
-            }
-        }
-        if (!exists) {
-            synced.add(track);
-        }
-        _storage.saveSyncedTracks(synced);
-        System.println("SYNC: committed to synced list, total=" + synced.size());
+        var dur = getTrackValueNum(candidate, "durationSeconds");
+        var bitrate = _storage.getPreferredBitrate(dur);
+        System.println("SYNC: downloading track " + (_downloadedIndex + 1) + "/" + _totalToDownload + " bitrate=" + bitrate);
+        _retryCount = 0;
+        _client.downloadAndSaveTrack(candidate["serverId"] as String, method(:onTrackDownloaded), bitrate);
     }
 
     private function getTrackValue(track, key as String) as String? {
@@ -220,13 +215,16 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
     }
 
     function onTrackDownloaded(responseCode as Number, data as Object?) as Void {
-        System.println("SYNC: onTrackDownloaded rc=" + responseCode + " track=" + _currentTrackIndex);
+        if (!_syncInProgress || _currentTrack == null) {
+            return;
+        }
+        var cachedDict = _currentTrack as Dictionary;
+        System.println("SYNC: onTrackDownloaded rc=" + responseCode + " track=" + _downloadedIndex);
         if (responseCode != 200) {
             if (_retryCount < MAX_RETRY) {
                 _retryCount++;
-                System.println("SYNC: retry " + _retryCount + "/" + MAX_RETRY + " for track " + _currentTrackIndex);
-                var cachedDict = _syncTracksQueue[_currentTrackIndex];
-                if (cachedDict != null && cachedDict["serverId"] != null) {
+                System.println("SYNC: retry " + _retryCount + "/" + MAX_RETRY + " for track " + _downloadedIndex);
+                if (cachedDict["serverId"] != null) {
                     var dur = getTrackValueNum(cachedDict, "durationSeconds");
                     var bitrate = _storage.getPreferredBitrate(dur);
                     _client.downloadAndSaveTrack(cachedDict["serverId"] as String, method(:onTrackDownloaded), bitrate);
@@ -234,76 +232,58 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
                 }
             }
             System.println("SYNC: track download failed after retries, skipping");
-            var failedDict = _syncTracksQueue[_currentTrackIndex];
-            if (failedDict != null) {
-                var fid = failedDict["id"] != null ? failedDict["id"].toString() : "";
-                if (fid.length() > 0) {
-                    _failedTrackIds[fid] = true;
-                }
+            var fid = cachedDict["id"] != null ? cachedDict["id"].toString() : "";
+            if (fid.length() > 0) {
+                _failedTrackIds[fid] = true;
+                _localIds[fid] = true;
             }
         } else if (responseCode == 200 && data != null) {
             System.println("SYNC: track downloaded successfully");
             _retryCount = 0;
-            var cachedDict = _syncTracksQueue[_currentTrackIndex];
-            if (cachedDict != null) {
-                var trackId = cachedDict["id"] != null ? cachedDict["id"].toString() : null;
-                if (data instanceof Media.ContentRef) {
-                    var cRef = data as Media.ContentRef;
-                    var refId = cRef.getId();
-                    if (trackId != null && refId != null) {
-                        Application.Storage.setValue("tr_" + trackId, refId.toString());
-                    }
-                    var contentObj = Media.getCachedContentObj(cRef);
-                    if (contentObj instanceof Media.Content) {
-                        var metadata = new Media.ContentMetadata();
-                        metadata.title = getTrackValue(cachedDict, "name");
-                        metadata.artist = getTrackValue(cachedDict, "artistName");
-                        metadata.album = getTrackValue(cachedDict, "albumName");
-                        contentObj.setMetadata(metadata);
-                    }
+            var trackId = cachedDict["id"] != null ? cachedDict["id"].toString() : null;
+            if (data instanceof Media.ContentRef) {
+                var cRef = data as Media.ContentRef;
+                var refId = cRef.getId();
+                if (trackId != null && refId != null) {
+                    Application.Storage.setValue("tr_" + trackId, refId.toString());
                 }
-                commitTrackToSyncedList(cachedDict);
+                var contentObj = Media.getCachedContentObj(cRef);
+                if (contentObj instanceof Media.Content) {
+                    var metadata = new Media.ContentMetadata();
+                    metadata.title = getTrackValue(cachedDict, "name");
+                    metadata.artist = getTrackValue(cachedDict, "artistName");
+                    metadata.album = getTrackValue(cachedDict, "albumName");
+                    contentObj.setMetadata(metadata);
+                }
+            }
+            _storage.upsertSyncedTrack(cachedDict);
+            if (trackId != null && trackId.length() > 0) {
+                _localIds[trackId] = true;
             }
         }
 
-        _currentTrackIndex++;
-
-        if (_currentTrackIndex >= _syncTracksQueue.size()) {
-            System.println("SYNC: all tracks done, finalizing");
-            finalizeSync();
-        } else {
-            downloadNextTrack();
-        }
+        _downloadedIndex++;
+        _currentTrack = null;
+        downloadNextTrack();
     }
 
     function finalizeSync() as Void {
-        var totalTracks = _syncTracksQueue.size();
-        var syncState = _storage.loadSyncState();
-        var pendingTracks = _storage.loadPendingSyncTracks();
-        var hasFailed = _failedTrackIds.keys().size() > 0;
-        if (hasFailed) {
-            var filtered = [];
-            for (var i = 0; i < pendingTracks.size(); i++) {
-                var pt = pendingTracks[i] as Dictionary?;
-                if (pt == null) { continue; }
-                var pid = pt["id"] != null ? pt["id"].toString() : "";
-                if (pid.length() > 0 && _failedTrackIds[pid] != null) { continue; }
-                filtered.add(pt);
-            }
-            pendingTracks = filtered;
-        }
-        _storage.reconcileSyncedTracks(pendingTracks, syncState.selectedPlaylistIds);
-        pendingTracks = [];
-        var syncedTracks = _storage.loadSyncedTracks();
-        var totalBytes = 0;
-        for (var i = 0; i < syncedTracks.size(); i++) {
-            var t = syncedTracks[i] as JellyfinTrack;
-            if (t != null && t.downloadSize != null) {
-                totalBytes += t.downloadSize;
-            }
-        }
+        var totalTracks = _downloadedIndex;
+        _currentChunkTracks = [];
+        _currentTrack = null;
+        _localIds = {};
 
-        _storage.clearPendingSyncTracks();
+        try {
+            var syncState = _storage.loadSyncState();
+            _storage.reconcileSyncedTracksFromPending(syncState.selectedPlaylistIds, _failedTrackIds);
+            _failedTrackIds = {};
+            _storage.clearPendingSyncTracks();
+            syncState.lastSyncTimestamp = System.getTimer();
+            _storage.saveSyncState(syncState);
+        } catch (ex) {
+            _failedTrackIds = {};
+            _storage.clearPendingSyncTracks();
+        }
 
         var prevProgress = _storage.loadSyncProgressDict();
         var fetchError = prevProgress != null ? prevProgress["fetchError"] as String? : null;
@@ -318,12 +298,6 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         }
         _storage.saveSyncProgressDict(progress);
 
-        syncState.lastSyncTimestamp = System.getTimer();
-        syncState.totalSizeBytes = totalBytes;
-        _storage.saveSyncState(syncState);
-
-        _syncTracksQueue = [];
-
         Communications.notifySyncProgress(100);
         _syncInProgress = false;
         Communications.notifySyncComplete(null);
@@ -336,22 +310,27 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         if (!_storage.isConfigured()) {
             return false;
         }
-        var pending = _storage.loadPendingSyncTracks();
-        return pending.size() > 0;
+        return _storage.hasPendingSyncTracks();
     }
 
     function onStopSync() as Void {
-        _syncTracksQueue = [];
+        var wasActive = _syncInProgress;
+        _currentChunkTracks = [];
+        _currentTrack = null;
+        _localIds = {};
         _syncInProgress = false;
         var progress = _storage.loadSyncProgressDict();
         var phase = progress != null ? progress["phase"] as String? : null;
-        if (phase == null || !phase.equals("complete")) {
+        var alreadyComplete = (phase != null && phase.equals("complete"));
+        if (!alreadyComplete) {
             _storage.saveSyncProgressDict({
                 "phase" => "cancelled"
             });
         }
         _storage.clearCancelRequested();
         Communications.cancelAllRequests();
-        Communications.notifySyncComplete(null);
+        if (wasActive || !alreadyComplete) {
+            Communications.notifySyncComplete(null);
+        }
     }
 }

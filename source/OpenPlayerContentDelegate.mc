@@ -23,16 +23,9 @@ class OpenPlayerContentDelegate extends Media.ContentDelegate {
         if (contentRefId != null) {
             var storage = new StorageManager();
             var refIdStr = contentRefId.toString();
-            var tracks = storage.loadSyncedTracks();
-            for (var i = 0; i < tracks.size(); i++) {
-                var t = tracks[i] as JellyfinTrack;
-                if (t != null && t.id != null) {
-                    var storedRef = Application.Storage.getValue("tr_" + t.id.toString()) as String?;
-                    if (storedRef != null && storedRef.equals(refIdStr)) {
-                        storage.savePlaybackPosition(i);
-                        break;
-                    }
-                }
+            var idx = storage.findTrackIndexByRefId(storage.getActivePlaylistId(), refIdStr);
+            if (idx >= 0) {
+                storage.savePlaybackPosition(idx);
             }
         }
     }

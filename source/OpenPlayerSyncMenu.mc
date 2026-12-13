@@ -52,6 +52,10 @@ class SyncFlowController {
         return _showPlaybackOnFinish;
     }
 
+    private function showSyncScreen(view as WatchUi.Views, delegate as WatchUi.InputDelegates, replaceCurrent as Boolean) as Void {
+        UiHelper.showScreen(view, delegate, replaceCurrent, _showPlaybackOnFinish);
+    }
+
     function finishSyncView() as Void {
         if (_showPlaybackOnFinish) {
             OpenPlayerPlaybackMenu.switchToRoot();
@@ -90,7 +94,7 @@ class SyncFlowController {
         _playlistRetryCount = 0;
 
         _progressBar = new WatchUi.ProgressBar(UiHelper.loadStr($.Rez.Strings.loadingMessage), null);
-        UiHelper.showScreen(
+        showSyncScreen(
             _progressBar,
             new SyncProgressBackDelegate(method(:cancelPlaylistLoad)),
             replaceCurrent
@@ -239,15 +243,7 @@ class SyncFlowController {
     }
 
     function showPlaylistCheckboxMenu(playlists as Array, replaceCurrent as Boolean) as Void {
-        var syncedTracks = _storage.loadSyncedTracks();
-        var syncedCounts = {};
-        for (var i = 0; i < syncedTracks.size(); i++) {
-            var pid = PlaybackLibrary.getTrackPlaylistId(syncedTracks[i]);
-            if (pid != null && pid.length() > 0) {
-                var c = syncedCounts[pid] as Number?;
-                syncedCounts[pid] = c != null ? (c + 1) : 1;
-            }
-        }
+        var syncedCounts = _storage.getSyncedTrackCountsByPlaylist();
 
         _syncState = _storage.loadSyncState();
         var menu = new WatchUi.CheckboxMenu({
@@ -270,7 +266,7 @@ class SyncFlowController {
             menu.addItem(new WatchUi.CheckboxMenuItem(pl.name, sub, pl.id, isChecked, null));
         }
 
-        UiHelper.showScreen(
+        showSyncScreen(
             menu,
             new SyncCheckboxDelegate(self, _storage, draftIds),
             replaceCurrent
@@ -313,7 +309,7 @@ class SyncFlowController {
             null
         ));
 
-        UiHelper.showScreen(
+        showSyncScreen(
             menu,
             new SyncErrorMenuDelegate(self),
             replaceCurrent
@@ -332,14 +328,7 @@ class SyncFlowController {
         _currentFetchPageStart = 0;
         _pendingNewTrackCount = 0;
 
-        _alreadySyncedIds = {};
-        var localTracks = _storage.loadSyncedTracks();
-        for (var i = 0; i < localTracks.size(); i++) {
-            var lt = localTracks[i] as JellyfinTrack;
-            if (lt.id != null) {
-                _alreadySyncedIds[lt.id.toString()] = true;
-            }
-        }
+        _alreadySyncedIds = _storage.loadSyncedTrackIds();
 
         _storage.initPendingSyncTracks();
         _storage.saveCancelRequested(false);
@@ -351,10 +340,10 @@ class SyncFlowController {
             UiHelper.loadStr($.Rez.Strings.labelFetchingTracks),
             null
         );
-        WatchUi.switchToView(
+        showSyncScreen(
             _progressBar,
             new SyncProgressBackDelegate(method(:cancelForegroundFetch)),
-            WatchUi.SLIDE_IMMEDIATE
+            true
         );
 
         startForegroundPoll();
@@ -587,19 +576,18 @@ class SyncFlowController {
             null
         ));
 
-        WatchUi.switchToView(
+        showSyncScreen(
             menu,
             new ReadyToSyncMenuDelegate(self, _pendingNewTrackCount),
-            WatchUi.SLIDE_IMMEDIATE
+            true
         );
     }
 
     function confirmStartDownload(estimatedTracks as Number) as Void {
         if (estimatedTracks == 0) {
             _syncState = _storage.loadSyncState();
-            var pending = _storage.loadPendingSyncTracks();
-            if (pending.size() > 0) {
-                _storage.reconcileSyncedTracks(pending, _syncState.selectedPlaylistIds);
+            if (_storage.hasPendingSyncTracks()) {
+                _storage.reconcileSyncedTracksFromPending(_syncState.selectedPlaylistIds, null);
             }
             _storage.clearPendingSyncTracks();
             _storage.clearSyncProgress();
@@ -628,10 +616,10 @@ class SyncFlowController {
             UiHelper.loadStr($.Rez.Strings.labelConnectingWifi),
             null
         );
-        WatchUi.switchToView(
+        showSyncScreen(
             _progressBar,
             new DownloadProgressDelegate(self),
-            WatchUi.SLIDE_IMMEDIATE
+            true
         );
 
         startDownloadPoll();
@@ -713,6 +701,7 @@ class SyncFlowController {
         _storage.clearPendingSyncTracks();
         _storage.clearSyncProgress();
         _progressBar = null;
+        getApp().bumpLibraryRevision();
         finishSyncView();
         UiHelper.safeShowToast(UiHelper.loadStr($.Rez.Strings.labelSyncCancelled));
     }
@@ -747,6 +736,7 @@ class SyncFlowController {
         _storage.clearPendingSyncTracks();
         _storage.clearSyncProgress();
         _progressBar = null;
+        getApp().bumpLibraryRevision();
         finishSyncView();
     }
 }

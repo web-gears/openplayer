@@ -19,25 +19,9 @@ class OpenPlayerContentIterator extends Media.ContentIterator {
     }
 
     function loadTracks() as Void {
-        var allTracks = _storage.loadSyncedTracks();
         var activePlaylistId = _storage.getActivePlaylistId();
-
-        _tracks = [];
-        _contentRefs = [];
-        if (allTracks != null) {
-            for (var i = 0; i < allTracks.size(); i++) {
-                var track = allTracks[i] as JellyfinTrack;
-                if (
-                    activePlaylistId == null ||
-                    track.playlistId == null ||
-                    track.playlistId.equals(activePlaylistId)
-                ) {
-                    _tracks.add(track);
-                }
-            }
-        }
-
-        refreshContentRefs(allTracks);
+        _tracks = _storage.loadSyncedTracksForPlaylist(activePlaylistId);
+        refreshContentRefs();
 
         _currentIndex = _storage.getPlaybackPosition();
         if (_currentIndex >= _tracks.size()) {
@@ -50,7 +34,7 @@ class OpenPlayerContentIterator extends Media.ContentIterator {
         }
     }
 
-    private function refreshContentRefs(allTracks as Array) as Void {
+    private function refreshContentRefs() as Void {
         _contentRefs = [];
         for (var i = 0; i < _tracks.size(); i++) {
             _contentRefs.add(null);

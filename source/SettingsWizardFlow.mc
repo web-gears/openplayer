@@ -1,6 +1,7 @@
 import Toybox.WatchUi;
 import Toybox.Lang;
 import Toybox.Communications;
+import Toybox.Cryptography;
 import Toybox.System;
 
 class SettingsWizardFlow {
@@ -12,6 +13,7 @@ class SettingsWizardFlow {
     private var _password as String = "";
 
     private var _sessionId as String = "";
+    private var _readToken as String = "";
     private var _attemptCount as Number = 0;
     private var _cancelled as Boolean = false;
     private var _qrStartTime as Number = 0;
@@ -19,6 +21,7 @@ class SettingsWizardFlow {
     private var _gcmMenu as GcmInfoMenu? = null;
 
     private var _showPlaybackOnFinish as Boolean = false;
+    private var _returnToPlaybackOnCancel as Boolean = false;
     private var _enteredFromChoice as Boolean = false;
     private var _authReturnTo as Symbol = :gcm;
     private var _qrViewActive as Boolean = false;
@@ -45,12 +48,38 @@ class SettingsWizardFlow {
         flow.showGcmMenu(replaceCurrent);
     }
 
+    static function openChoiceFromPlayback() as Void {
+        var flow = new SettingsWizardFlow();
+        flow.setShowPlaybackOnFinish(true);
+        flow.setReturnToPlaybackOnCancel(true);
+        flow.showChoiceMenu(true);
+    }
+
+    static function openGcmFromPlayback() as Void {
+        var flow = new SettingsWizardFlow();
+        flow.setShowPlaybackOnFinish(true);
+        flow.setReturnToPlaybackOnCancel(true);
+        flow.showGcmMenu(true);
+    }
+
     function setShowPlaybackOnFinish(val as Boolean) as Void {
         _showPlaybackOnFinish = val;
     }
 
     function shouldShowPlaybackOnFinish() as Boolean {
         return _showPlaybackOnFinish;
+    }
+
+    function setReturnToPlaybackOnCancel(val as Boolean) as Void {
+        _returnToPlaybackOnCancel = val;
+    }
+
+    function shouldReturnToPlaybackOnCancel() as Boolean {
+        return _returnToPlaybackOnCancel;
+    }
+
+    private function showWizardScreen(view as WatchUi.Views, delegate as WatchUi.InputDelegates, replaceCurrent as Boolean) as Void {
+        UiHelper.showScreen(view, delegate, replaceCurrent, _showPlaybackOnFinish);
     }
 
     function showChoiceMenu(replaceCurrent as Boolean) as Void {
@@ -71,7 +100,7 @@ class SettingsWizardFlow {
             null
         ));
 
-        UiHelper.showScreen(menu, new SetupChoiceMenuDelegate(self), replaceCurrent);
+        showWizardScreen(menu, new SetupChoiceMenuDelegate(self), replaceCurrent);
     }
 
     function openGcmFromChoice() as Void {
@@ -82,7 +111,7 @@ class SettingsWizardFlow {
     function showGcmMenu(replaceCurrent as Boolean) as Void {
         var menu = new GcmInfoMenu(self);
         _gcmMenu = menu;
-        UiHelper.showScreen(menu, new GcmInfoMenuDelegate(self), replaceCurrent);
+        showWizardScreen(menu, new GcmInfoMenuDelegate(self), replaceCurrent);
     }
 
     function onBackFromGcm() as Void {
@@ -113,20 +142,21 @@ class SettingsWizardFlow {
             qrView.setError(_qrLastError);
         }
         qrView.setPollCallback(method(:pollQrResult));
-        UiHelper.showScreen(qrView, new QrPairingDelegate(self, qrView), replaceCurrent);
+        showWizardScreen(qrView, new QrPairingDelegate(self, qrView), replaceCurrent);
     }
 
     function onBackFromQr() as Void {
         _qrViewActive = false;
         _qrFetchInFlight = false;
         _qrFetchIsManual = false;
+        _readToken = "";
         _client.cancelPendingRequests();
         showChoiceMenu(true);
     }
 
     function exitWizard() as Void {
         var token = _storage.getAuthToken();
-        if (_showPlaybackOnFinish && token != null && token.length() > 0) {
+        if (_returnToPlaybackOnCancel || (_showPlaybackOnFinish && token != null && token.length() > 0)) {
             OpenPlayerPlaybackMenu.switchToRoot();
         } else {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
@@ -143,12 +173,13 @@ class SettingsWizardFlow {
 
     function startQrSession(replaceCurrent as Boolean) as Void {
         _attemptCount = 0;
+        _readToken = "";
         _cancelled = false;
         _qrViewActive = false;
         _qrFetchInFlight = false;
         _qrFetchIsManual = false;
         _qrLastError = "";
-        UiHelper.showScreen(
+        showWizardScreen(
             new WatchUi.ProgressBar(UiHelper.loadStr($.Rez.Strings.wizardQrLoading), null),
             new WizardProgressBackDelegate(method(:cancelCreateSession)),
             replaceCurrent
@@ -158,10 +189,19 @@ class SettingsWizardFlow {
 
     function generateSessionId() as String {
         var chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        var charCount = chars.length();
+        // 252 = 7 * 36: discard bytes >= 252 to avoid modulo bias.
+        var limit = 252;
         var result = "";
-        for (var i = 0; i < 6; i++) {
-            var idx = (System.getTimer() + i * 17) % chars.length();
-            result = result + chars.substring(idx, idx + 1);
+        while (result.length() < 6) {
+            var bytes = Cryptography.randomBytes(12);
+            for (var i = 0; i < bytes.size() && result.length() < 6; i++) {
+                var b = bytes[i];
+                if (b < limit) {
+                    var idx = b % charCount;
+                    result = result + chars.substring(idx, idx + 1);
+                }
+            }
         }
         return result;
     }
@@ -216,9 +256,15 @@ class SettingsWizardFlow {
         }
 
         if (responseCode == 200 || responseCode == 201) {
-            _qrStartTime = System.getTimer();
-            _qrLastError = "";
-            showQrView(true);
+            var readTokenVal = (data != null) ? (data["readToken"] as String?) : null;
+            if (readTokenVal != null && readTokenVal.length() > 0) {
+                _readToken = readTokenVal;
+                _qrStartTime = System.getTimer();
+                _qrLastError = "";
+                showQrView(true);
+                return;
+            }
+            showQrErrorMenu("Service unavailable");
             return;
         }
 
@@ -240,20 +286,31 @@ class SettingsWizardFlow {
             msg = "Network error";
         }
 
+        showQrErrorMenu(msg);
+    }
+
+    private function showQrErrorMenu(msg as String) as Void {
         var errMenu = new WatchUi.Menu2({:title => UiHelper.loadStr($.Rez.Strings.labelError)});
         errMenu.addItem(new WatchUi.MenuItem(UiHelper.loadStr($.Rez.Strings.labelRetry), msg, :retry_qr, null));
         errMenu.addItem(new WatchUi.MenuItem(UiHelper.loadStr($.Rez.Strings.wizardGcmTitle), UiHelper.loadStr($.Rez.Strings.subGcmApp), :gcm, null));
         errMenu.addItem(new WatchUi.MenuItem(UiHelper.loadStr($.Rez.Strings.labelBack), null, :back, null));
-        WatchUi.switchToView(errMenu, new WizardErrorMenuDelegate(self), WatchUi.SLIDE_IMMEDIATE);
+        showWizardScreen(errMenu, new WizardErrorMenuDelegate(self), true);
     }
 
     private function sendQrResultRequest() as Void {
+        if (_readToken.length() == 0) {
+            _qrFetchInFlight = false;
+            return;
+        }
         var url = "https://disposable.webgears.org/result/" + _sessionId;
         Communications.makeWebRequest(
             url,
             {},
             {
                 :method => Communications.HTTP_REQUEST_METHOD_GET,
+                :headers => {
+                    "X-Read-Token" => _readToken,
+                },
                 :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_JSON,
             },
             method(:onFetchResultResponse)
@@ -261,7 +318,7 @@ class SettingsWizardFlow {
     }
 
     function pollQrResult() as Void {
-        if (_cancelled || !_qrViewActive || _qrFetchInFlight || _sessionId.length() == 0) {
+        if (_cancelled || !_qrViewActive || _qrFetchInFlight || _sessionId.length() == 0 || _readToken.length() == 0) {
             return;
         }
         _qrFetchInFlight = true;
@@ -282,10 +339,10 @@ class SettingsWizardFlow {
         _qrFetchIsManual = true;
         qrView.stopTimer();
 
-        WatchUi.switchToView(
+        showWizardScreen(
             new WatchUi.ProgressBar(UiHelper.loadStr($.Rez.Strings.labelFetching), null),
             new WizardProgressBackDelegate(method(:cancelQrFetch)),
-            WatchUi.SLIDE_IMMEDIATE
+            true
         );
 
         if (!_qrFetchInFlight) {
@@ -315,6 +372,7 @@ class SettingsWizardFlow {
                 if (serverUrlVal != null && usernameVal != null && passwordVal != null &&
                     serverUrlVal.length() > 0 && usernameVal.length() > 0) {
                     _qrViewActive = false;
+                    _readToken = "";
                     _serverUrl = serverUrlVal;
                     _username = usernameVal;
                     _password = passwordVal;
@@ -325,6 +383,13 @@ class SettingsWizardFlow {
             if (wasManual) {
                 failQrFetch("Invalid data received");
             }
+            return;
+        }
+
+        if (responseCode == 404 || responseCode == 410) {
+            _qrViewActive = false;
+            _readToken = "";
+            showQrErrorMenu("Session expired");
             return;
         }
 
@@ -376,7 +441,7 @@ class SettingsWizardFlow {
             null
         ));
 
-        WatchUi.switchToView(menu, new ReviewMenuDelegate(self), WatchUi.SLIDE_IMMEDIATE);
+        showWizardScreen(menu, new ReviewMenuDelegate(self), true);
     }
 
     function connectFromGcm() as Void {
@@ -400,7 +465,7 @@ class SettingsWizardFlow {
 
     function authenticateAndSave(replaceCurrent as Boolean) as Void {
         _cancelled = false;
-        UiHelper.showScreen(
+        showWizardScreen(
             new WatchUi.ProgressBar(UiHelper.loadStr($.Rez.Strings.loadingMessage), null),
             new WizardProgressBackDelegate(method(:cancelAuth)),
             replaceCurrent
@@ -435,7 +500,7 @@ class SettingsWizardFlow {
                 :later,
                 null
             ));
-            WatchUi.switchToView(doneMenu, new WizardDoneMenuDelegate(self), WatchUi.SLIDE_IMMEDIATE);
+            showWizardScreen(doneMenu, new WizardDoneMenuDelegate(self), true);
             return;
         }
 
@@ -497,6 +562,7 @@ class SettingsWizardFlow {
 
     function cancelCreateSession() as Void {
         _cancelled = true;
+        _readToken = "";
         _client.cancelPendingRequests();
         showChoiceMenu(true);
     }
