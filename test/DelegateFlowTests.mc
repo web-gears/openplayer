@@ -239,6 +239,48 @@ class DelegateFlowTests {
         return true;
     }
 
+    // Tier 2: Test reconcileSyncedTracks releases the tr_ mapping of tracks removed from a synced
+    // playlist (their cached audio is deleted with it) and keeps the mapping of kept tracks,
+    // including a removed row that shares its cached file with a kept track.
+    (:test)
+    static function testReconcileReleasesRemovedTrackMappings(logger as Test.Logger) as Boolean {
+        var storage = new StorageManager();
+        storage.clearSyncedTracks();
+        Application.Storage.setValue(
+            "synced_tracks_str",
+            "keep1|keep1|Kept|Album|Artist|100|1000|pl1\n" +
+            "gone1|gone1|Removed|Album|Artist|100|1000|pl1\n" +
+            "shared1|shared1|Removed but shared|Album|Artist|100|1000|pl1"
+        );
+        Application.Storage.setValue("tr_keep1", "ref-keep");
+        Application.Storage.setValue("tr_gone1", "ref-gone");
+        Application.Storage.setValue("tr_shared1", "ref-keep");
+
+        var pending = [
+            {
+                "id" => "keep1",
+                "serverId" => "keep1",
+                "name" => "Kept",
+                "albumName" => "Album",
+                "artistName" => "Artist",
+                "durationSeconds" => 100,
+                "downloadSize" => 1000,
+                "playlistId" => "pl1"
+            }
+        ];
+
+        storage.reconcileSyncedTracks(pending, ["pl1"]);
+
+        var remaining = storage.loadSyncedTracks();
+        Test.assertEqualMessage(remaining.size(), 1, "Only the track still in the playlist should be kept");
+        Test.assertEqualMessage(Application.Storage.getValue("tr_keep1"), "ref-keep", "Kept track must keep its ContentRef mapping");
+        Test.assertEqualMessage(Application.Storage.getValue("tr_gone1"), null, "Removed track must drop its ContentRef mapping");
+        Test.assertEqualMessage(Application.Storage.getValue("tr_shared1"), null, "Removed row sharing a kept file must drop its mapping");
+
+        Application.Storage.deleteValue("tr_keep1");
+        return true;
+    }
+
     // Tier 2: Test PlaybackLibrary retains distinct playlists even when only single playlist is selected for sync
     (:test)
     static function testPlaybackLibraryRetainsMultiplePlaylistsWithSingleSyncSelection(logger as Test.Logger) as Boolean {
