@@ -1061,6 +1061,8 @@ class StorageManager {
         var oldCount = ensureMigrated(SYNCED_PREFIX, SYNCED_COUNT_KEY, SYNCED_LEGACY_KEY);
         var outBuf = [] as Array<String>;
         var outChunkIdx = 0;
+        var removedIds = [];
+        var keptIds = {};
 
         for (var c = 0; c < oldCount; c++) {
             var lines = splitChunkLines(Storage.getValue(SYNCED_PREFIX + c.toString()) as String?);
@@ -1079,15 +1081,21 @@ class StorageManager {
 
                 if (pLine != null) {
                     outBuf.add(pLine);
+                    markKeptIds(keptIds, tid, sid);
+                    var pIdent = extractTrackIdentity(pLine);
+                    if (pIdent != null) {
+                        markKeptIds(keptIds, pIdent[0] as String, pIdent[1] as String);
+                    }
                 } else if (tPid.length() > 0 && selected[tPid] != null) {
                     if (tid.length() > 0) {
-                        Storage.deleteValue("tr_" + tid);
+                        removedIds.add(tid);
                     }
                     if (sid.length() > 0 && !sid.equals(tid)) {
-                        Storage.deleteValue("tr_" + sid);
+                        removedIds.add(sid);
                     }
                 } else {
                     outBuf.add(line);
+                    markKeptIds(keptIds, tid, sid);
                 }
 
                 if (outBuf.size() >= TRACK_CHUNK_SIZE) {
@@ -1111,6 +1119,65 @@ class StorageManager {
             Storage.deleteValue(SYNCED_COUNT_KEY);
         }
         Storage.deleteValue(SYNCED_LEGACY_KEY);
+
+        releaseRemovedTracks(removedIds, keptIds);
+    }
+
+    private function markKeptIds(keptIds as Dictionary, tid as String, sid as String) as Void {
+        if (tid.length() > 0) { keptIds[tid] = true; }
+        if (sid.length() > 0) { keptIds[sid] = true; }
+    }
+
+    // Drops the tr_<id> -> ContentRef mapping of tracks removed by a sync and
+    // deletes their cached audio, unless a kept track still uses the same id or
+    // the same cached file. Without this the audio stays in the media cache,
+    // unreachable, until "Clear Downloads".
+    private function releaseRemovedTracks(removedIds as Array, keptIds as Dictionary) as Void {
+        if (removedIds.size() == 0) {
+            return;
+        }
+
+        var keptRefIds = {};
+        var kept = keptIds.keys();
+        for (var i = 0; i < kept.size(); i++) {
+            var refId = Storage.getValue("tr_" + kept[i].toString()) as String?;
+            if (refId != null) {
+                keptRefIds[refId] = true;
+            }
+        }
+
+        var refIdsToDelete = {};
+        for (var i = 0; i < removedIds.size(); i++) {
+            var id = removedIds[i] as String;
+            if (keptIds[id] != null) { continue; }
+            var refId = Storage.getValue("tr_" + id) as String?;
+            Storage.deleteValue("tr_" + id);
+            if (refId != null && keptRefIds[refId] == null) {
+                refIdsToDelete[refId] = true;
+            }
+        }
+
+        if (refIdsToDelete.size() > 0) {
+            deleteCachedItemsByRefIds(refIdsToDelete);
+        }
+    }
+
+    private function deleteCachedItemsByRefIds(refIds as Dictionary) as Void {
+        var refs = [];
+        var iter = Media.getContentRefIter({:contentType => Media.CONTENT_TYPE_AUDIO});
+        if (iter != null) {
+            var ref = iter.next();
+            while (ref != null) {
+                var refId = ref.getId();
+                if (refId != null && refIds[refId.toString()] != null) {
+                    refs.add(ref);
+                }
+                ref = iter.next();
+            }
+        }
+        for (var i = 0; i < refs.size(); i++) {
+            Media.deleteCachedItem(refs[i] as Media.ContentRef);
+        }
     }
 
     function reconcileSyncedTracksFromPending(selectedPlaylistIds as Array, failedTrackIds as Dictionary?) as Void {
