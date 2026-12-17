@@ -170,7 +170,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             "percent" => progress
         });
 
-        if (progress != _lastSentProgress && (progress % 5 == 0 || _downloadedIndex == 0)) {
+        // Throttle on the size of the step, not on the value: per-track percentages
+        // are rarely exact multiples of 5 (7 tracks: 0, 14, 28, 42...).
+        if (_downloadedIndex == 0 || progress - _lastSentProgress >= 5) {
             _lastSentProgress = progress;
             Communications.notifySyncProgress(progress);
         }
