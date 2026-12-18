@@ -33,6 +33,7 @@
     <string id="labelSettings">Settings</string>
     <string id="labelAbout">About</string>
     <string id="labelSyncPlaylists">Sync Playlists</string>
+    <string id="labelQuickSync">Quick Sync</string>
     <string id="labelRemovePlaylist">Remove Playlist</string>
     <string id="labelRemoveTrack">Remove Track</string>
     <string id="labelClearDownloads">Clear Downloads</string>
@@ -83,9 +84,11 @@
     <string id="labelTrackProgress">Track $1$/$2$</string>
     <string id="labelSyncSummary">$1$ pl · $2$ new</string>
     <string id="labelTracksSynced">$1$ tracks synced</string>
+    <string id="labelTracksSyncedPartial">$1$ synced, $2$ failed</string>
     <string id="toastAllUpToDate">All tracks up to date</string>
     <string id="subOptions">Sync, Mode</string>
     <string id="subSyncAction">Add or update</string>
+    <string id="subQuickSync">$1$ selected</string>
     <string id="subPodcastModeOn">30s skip</string>
     <string id="subPodcastModeOff">Music (shuffle/repeat)</string>
     <string id="subQrScan">Scan on phone</string>

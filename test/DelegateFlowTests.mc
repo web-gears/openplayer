@@ -521,6 +521,129 @@ class DelegateFlowTests {
         return true;
     }
 
+    // Tier 2: Test OptionsMenu :quick_sync visibility tied to selected playlists lifecycle
+    (:test)
+    static function testOptionsMenuQuickSyncVisibility(logger as Test.Logger) as Boolean {
+        var storage = new StorageManager();
+        storage.clearDownloads();
+        Application.Storage.deleteValue("jellyfin_server");
+        Application.Storage.deleteValue("jellyfin_token");
+        Application.Storage.deleteValue("jellyfin_username");
+        Application.Storage.deleteValue("jellyfin_password");
+
+        // Unconfigured with selected playlists must still hide :quick_sync and :sync
+        var preState = new SyncState();
+        preState.addPlaylist("pl_q1");
+        storage.saveSyncState(preState);
+        var uncfgMenu = new OptionsMenu();
+        Test.assertEqualMessage(uncfgMenu.findItemById(:quick_sync), -1, "Unconfigured OptionsMenu must hide :quick_sync");
+        Test.assertEqualMessage(uncfgMenu.findItemById(:sync), -1, "Unconfigured OptionsMenu must hide :sync");
+
+        // Configured with selected playlists must show :quick_sync alongside :sync
+        storage.setServer("https://jellyfin.example.com");
+        storage.setAuthToken("tok_qsync");
+        var cfgSelectedMenu = new OptionsMenu();
+        Test.assertMessage(cfgSelectedMenu.findItemById(:quick_sync) != -1, "Configured OptionsMenu with selected playlists must show :quick_sync");
+        Test.assertMessage(cfgSelectedMenu.findItemById(:sync) != -1, "Configured OptionsMenu with selected playlists must show :sync");
+
+        // Add a second playlist, then remove one -> :quick_sync remains visible while 1 is still selected
+        preState.addPlaylist("pl_q2");
+        storage.saveSyncState(preState);
+        Application.Storage.setValue("synced_tracks_str", "t1|s1|Song 1|Alb|Art|120|1000|pl_q1\nt2|s2|Song 2|Alb|Art|120|1000|pl_q2");
+        PlaybackLibrary.removePlaylist(storage, "pl_q1");
+        var oneLeftMenu = new OptionsMenu();
+        Test.assertMessage(oneLeftMenu.findItemById(:quick_sync) != -1, "OptionsMenu must keep :quick_sync while at least 1 playlist remains selected");
+
+        // Remove last selected playlist -> :quick_sync must disappear
+        PlaybackLibrary.removePlaylist(storage, "pl_q2");
+        var noneLeftMenu = new OptionsMenu();
+        Test.assertEqualMessage(noneLeftMenu.findItemById(:quick_sync), -1, "OptionsMenu must hide :quick_sync when all selected playlists are removed");
+        Test.assertMessage(noneLeftMenu.findItemById(:sync) != -1, "OptionsMenu must still show :sync when configured with 0 selected");
+
+        // Clear downloads clears sync_state and hides :quick_sync
+        var reAdded = new SyncState();
+        reAdded.addPlaylist("pl_q3");
+        storage.saveSyncState(reAdded);
+        Test.assertMessage((new OptionsMenu()).findItemById(:quick_sync) != -1, "OptionsMenu should show :quick_sync when pl_q3 is selected");
+        PlaybackLibrary.clearDownloads(storage);
+        Test.assertEqualMessage((new OptionsMenu()).findItemById(:quick_sync), -1, "clearDownloads must clear selected playlists and hide :quick_sync");
+
+        Application.Storage.deleteValue("jellyfin_server");
+        Application.Storage.deleteValue("jellyfin_token");
+        storage.clearSyncedTracks();
+        return true;
+    }
+
+    // Tier 2: Test Quick Sync skips preview screen, reconciles directly, and preserves error phase on stop
+    (:test)
+    static function testQuickSyncFlowAndErrorReporting(logger as Test.Logger) as Boolean {
+        var storage = new StorageManager();
+        storage.clearDownloads();
+        storage.setServer("https://jellyfin.example.com");
+        storage.setAuthToken("tok_qflow");
+
+        // Empty selection guard keeps Quick Sync mode without starting network calls
+        var ctrl = new SyncFlowController();
+        Test.assertEqualMessage(ctrl.isQuickSync(), false, "New SyncFlowController should default isQuickSync to false");
+        ctrl.startQuickSync(false);
+        Test.assertEqualMessage(ctrl.isQuickSync(), true, "startQuickSync should set isQuickSync to true");
+
+        // When _quickSync is active and 0 new tracks fetched, onAllForegroundTracksFetched skips ReadyToSync menu
+        Application.Storage.setValue("synced_tracks_str", "t_q1|s_q1|Existing Track|Alb|Art|100|1000|0");
+        var syncState = new SyncState();
+        syncState.addPlaylist("pl_quick");
+        storage.saveSyncState(syncState);
+        storage.initPendingSyncTracks();
+        storage.appendPendingSyncTracks([{
+            "id" => "t_q1",
+            "serverId" => "s_q1",
+            "name" => "Existing Track Updated",
+            "albumName" => "Alb",
+            "artistName" => "Art",
+            "durationSeconds" => 100,
+            "downloadSize" => 1000,
+            "playlistId" => "pl_quick"
+        }]);
+
+        var revBefore = getApp().getLibraryRevision();
+        ctrl.onAllForegroundTracksFetched();
+        Test.assertEqualMessage(getApp().consumeReturnToPlaylists(), true, "Quick Sync 0-new-track completion should mark return to playlists");
+        Test.assertEqualMessage(storage.loadPendingSyncTracks().size(), 0, "Quick Sync 0-new-track completion should clear pending tracks");
+        Test.assertMessage(storage.loadSyncProgressDict() == null, "Quick Sync 0-new-track completion should clear progress dict");
+        Test.assertMessage(getApp().getLibraryRevision() > revBefore, "Quick Sync 0-new-track completion should bump library revision");
+        var reconciled = storage.loadSyncedTracks();
+        Test.assertEqualMessage(reconciled.size(), 1, "Reconciled track should remain");
+        Test.assertEqualMessage((reconciled[0] as JellyfinTrack).name, "Existing Track Updated", "Quick Sync reconcile should update track metadata");
+
+        // Verify background OpenPlayerSyncDelegate records error phase and onStopSync preserves terminal error/complete
+        var syncDelegate = new OpenPlayerSyncDelegate();
+        syncDelegate.onReAuthResult(401, null);
+        var errProg = storage.loadSyncProgressDict();
+        Test.assertMessage(errProg != null, "Failed background re-auth must persist sync_progress");
+        Test.assertEqualMessage((errProg as Dictionary)["phase"] as String, "error", "Failed background re-auth must set phase=error");
+        Test.assertEqualMessage((errProg as Dictionary)["errorCode"] as Number, 401, "Failed background re-auth must record errorCode=401");
+
+        syncDelegate.onStopSync();
+        var afterStopErr = storage.loadSyncProgressDict();
+        Test.assertEqualMessage((afterStopErr as Dictionary)["phase"] as String, "error", "onStopSync must not overwrite terminal error phase with cancelled");
+
+        storage.saveSyncProgressDict({"phase" => "complete", "total" => 2, "failed" => 0});
+        syncDelegate.onStopSync();
+        var afterStopComplete = storage.loadSyncProgressDict();
+        Test.assertEqualMessage((afterStopComplete as Dictionary)["phase"] as String, "complete", "onStopSync must not overwrite terminal complete phase");
+
+        storage.clearSyncProgress();
+        syncDelegate.onStopSync();
+        var afterStopActive = storage.loadSyncProgressDict();
+        Test.assertEqualMessage((afterStopActive as Dictionary)["phase"] as String, "cancelled", "onStopSync should record cancelled when not already complete or error");
+
+        storage.clearSyncProgress();
+        storage.clearDownloads();
+        Application.Storage.deleteValue("jellyfin_server");
+        Application.Storage.deleteValue("jellyfin_token");
+        return true;
+    }
+
     // Tier 2: Test PlaybackLibrary.formatDuration, shared-title safety, and clearDownloads
     (:test)
     static function testPlaybackLibraryDurationSharedTitleAndClear(logger as Test.Logger) as Boolean {

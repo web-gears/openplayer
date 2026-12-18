@@ -33,6 +33,7 @@
     <string id="labelSettings">Налаштування</string>
     <string id="labelAbout">Про програму</string>
     <string id="labelSyncPlaylists">Синхронізація</string>
+    <string id="labelQuickSync">Швидка синхр.</string>
     <string id="labelRemovePlaylist">Видалити список</string>
     <string id="labelRemoveTrack">Видалити трек</string>
     <string id="labelClearDownloads">Очистити файли</string>
@@ -83,9 +84,11 @@
     <string id="labelTrackProgress">Трек $1$/$2$</string>
     <string id="labelSyncSummary">$1$ сп · $2$ нових</string>
     <string id="labelTracksSynced">Завант. $1$ треків</string>
+    <string id="labelTracksSyncedPartial">$1$ завант., $2$ пом.</string>
     <string id="toastAllUpToDate">Усі треки актуальні</string>
     <string id="subOptions">Синхр., меню</string>
     <string id="subSyncAction">Додати/онов.</string>
+    <string id="subQuickSync">Вибрано: $1$</string>
     <string id="subPodcastModeOn">Пропуск 30с</string>
     <string id="subPodcastModeOff">Музика (повтор)</string>
     <string id="subQrScan">Сканувати QR</string>

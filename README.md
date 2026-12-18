@@ -12,7 +12,7 @@ A music and podcast player for Garmin smartwatches, syncing with Jellyfin media 
 ## Features
 - Username/password authentication via Jellyfin's `/Users/AuthenticateByName` (supports Jellyfin 10.8+ through 12)
 - Credentials used once: only the access token is stored on device, and passwords in phone settings are masked
-- Select specific Jellyfin playlists to sync
+- Select specific Jellyfin playlists to sync, plus **Quick Sync** to re-sync already selected playlists directly
 - Audio bitrate settings in Garmin Connect Mobile (Auto 128k/256k, 128k, 192k, 256k, 320k)
 - Two playback modes: Music mode (shuffle, repeat) and Podcast mode (30-second skip buttons and headphone skip triggers)
 - Bluetooth headphone controls (play/pause, volume, track change, 30s skips)
@@ -118,6 +118,8 @@ Open **Options > Sync Playlists** from the Playlists menu (or select **Sync Play
 3. Review the **Ready to Sync** summary and select **Start Sync** to download the tracks to your watch for offline playback.
 
 If the summary shows **0 new**, selecting **Start Sync** updates your synced playlists locally without connecting over Wi-Fi or starting a background download.
+
+**Quick Sync:** Once at least one playlist is selected for sync (and remains selected), **Options > Quick Sync** appears alongside **Sync Playlists** (showing how many playlists are selected). Selecting **Quick Sync** skips fetching the playlist list, the **Sync Playlists** checklist, and the **Ready to Sync** preview screen—it directly fetches tracks for your currently selected playlists, downloads whatever is available, and reports completion or any errors.
 
 **Network requirement for syncing:** Fetching and downloading tracks requires a network connection on the watch (either Wi-Fi or a paired phone). If the watch has no Wi-Fi and no phone connection, syncing stops immediately with **"WiFi isn't connected"** instead of hanging. When using an HTTPS server with a domain name, sync requests can route through your paired phone over Bluetooth. If your server is reachable only on your local network, wake the watch's Wi-Fi first (for example via **Settings > Wi-Fi**) before starting a sync.
 

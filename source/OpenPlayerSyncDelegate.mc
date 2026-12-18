@@ -19,6 +19,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
     private var _syncInProgress as Boolean = false;
     private var _retryCount as Number = 0;
     private var _failedTrackIds as Dictionary = {};
+    private var _succeededCount as Number = 0;
+    private var _failedCount as Number = 0;
+    private var _lastErrorCode as Number = -1;
     private static const MAX_RETRY = 2;
     private static const MAX_TRACK_SIZE_BYTES = 52428800;
 
@@ -42,6 +45,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         _syncInProgress = false;
         _retryCount = 0;
         _failedTrackIds = {};
+        _succeededCount = 0;
+        _failedCount = 0;
+        _lastErrorCode = -1;
     }
 
     function onStartSync() as Void {
@@ -99,11 +105,15 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             _syncInProgress = false;
             onStartSync();
         } else {
+            _storage.saveSyncProgressDict({
+                "phase" => "error",
+                "errorCode" => responseCode
+            });
             _syncInProgress = false;
             _currentChunkTracks = [];
             _currentTrack = null;
             _localIds = {};
-            Communications.notifySyncComplete(null);
+            Communications.notifySyncComplete("Auth failed");
         }
     }
 
@@ -239,9 +249,12 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
                 _failedTrackIds[fid] = true;
                 _localIds[fid] = true;
             }
+            _failedCount++;
+            _lastErrorCode = responseCode;
         } else if (responseCode == 200 && data != null) {
             System.println("SYNC: track downloaded successfully");
             _retryCount = 0;
+            _succeededCount++;
             var trackId = cachedDict["id"] != null ? cachedDict["id"].toString() : null;
             if (data instanceof Media.ContentRef) {
                 var cRef = data as Media.ContentRef;
@@ -262,6 +275,14 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
             if (trackId != null && trackId.length() > 0) {
                 _localIds[trackId] = true;
             }
+        } else {
+            var nullFid = cachedDict["id"] != null ? cachedDict["id"].toString() : "";
+            if (nullFid.length() > 0) {
+                _failedTrackIds[nullFid] = true;
+                _localIds[nullFid] = true;
+            }
+            _failedCount++;
+            _lastErrorCode = -400;
         }
 
         _downloadedIndex++;
@@ -270,7 +291,9 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
     }
 
     function finalizeSync() as Void {
-        var totalTracks = _downloadedIndex;
+        var totalTracks = _succeededCount;
+        var failedCount = _failedCount;
+        var lastErrorCode = _lastErrorCode;
         _currentChunkTracks = [];
         _currentTrack = null;
         _localIds = {};
@@ -289,9 +312,26 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
 
         var prevProgress = _storage.loadSyncProgressDict();
         var fetchError = prevProgress != null ? prevProgress["fetchError"] as String? : null;
+        if (totalTracks == 0 && failedCount > 0) {
+            _storage.saveSyncProgressDict({
+                "current" => 0,
+                "total" => 0,
+                "failed" => failedCount,
+                "errorCode" => lastErrorCode,
+                "phase" => "error",
+                "percent" => 100
+            });
+            Communications.notifySyncProgress(100);
+            _syncInProgress = false;
+            Communications.notifySyncComplete("Download failed (" + lastErrorCode + ")");
+            return;
+        }
+
         var progress = {
             "current" => totalTracks,
             "total" => totalTracks,
+            "failed" => failedCount,
+            "errorCode" => lastErrorCode,
             "phase" => "complete",
             "percent" => 100
         };
@@ -323,15 +363,15 @@ class OpenPlayerSyncDelegate extends Communications.SyncDelegate {
         _syncInProgress = false;
         var progress = _storage.loadSyncProgressDict();
         var phase = progress != null ? progress["phase"] as String? : null;
-        var alreadyComplete = (phase != null && phase.equals("complete"));
-        if (!alreadyComplete) {
+        var alreadyTerminal = (phase != null && (phase.equals("complete") || phase.equals("error")));
+        if (!alreadyTerminal) {
             _storage.saveSyncProgressDict({
                 "phase" => "cancelled"
             });
         }
         _storage.clearCancelRequested();
         Communications.cancelAllRequests();
-        if (wasActive || !alreadyComplete) {
+        if (wasActive || !alreadyTerminal) {
             Communications.notifySyncComplete(null);
         }
     }

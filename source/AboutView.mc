@@ -4,7 +4,7 @@ import Toybox.Lang;
 import ScaleHelper;
 
 module AboutView {
-    const APP_VERSION = "3.0.4";
+    const APP_VERSION = "3.0.5";
 
     function pushAboutMenu() as Void {
         var menu = new AboutMenu();

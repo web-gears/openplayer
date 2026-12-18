@@ -31,6 +31,7 @@ class SyncFlowController {
     // Background download polling state
     private var _downloadPollTimer as Timer.Timer? = null;
     private var _showPlaybackOnFinish as Boolean = false;
+    private var _quickSync as Boolean = false;
 
     function initialize() {
         _storage = new StorageManager();
@@ -42,6 +43,16 @@ class SyncFlowController {
         var ctrl = new SyncFlowController();
         ctrl.setShowPlaybackOnFinish(showPlaybackOnFinish);
         ctrl.start(useFreshCache, replaceCurrent);
+    }
+
+    static function openQuickSync(replaceCurrent as Boolean, showPlaybackOnFinish as Boolean) as Void {
+        var ctrl = new SyncFlowController();
+        ctrl.setShowPlaybackOnFinish(showPlaybackOnFinish);
+        ctrl.startQuickSync(replaceCurrent);
+    }
+
+    function isQuickSync() as Boolean {
+        return _quickSync;
     }
 
     function setShowPlaybackOnFinish(val as Boolean) as Void {
@@ -66,6 +77,7 @@ class SyncFlowController {
 
     function start(useFreshCache as Boolean, replaceCurrent as Boolean) as Void {
         _cancelled = false;
+        _quickSync = false;
         if (!_storage.isConfigured()) {
             showSyncError(
                 UiHelper.loadStr($.Rez.Strings.errorNotConfigured),
@@ -86,6 +98,32 @@ class SyncFlowController {
         }
 
         beginPlaylistFetch(replaceCurrent);
+    }
+
+    function startQuickSync(replaceCurrent as Boolean) as Void {
+        _cancelled = false;
+        _quickSync = true;
+        if (!_storage.isConfigured()) {
+            showSyncError(
+                UiHelper.loadStr($.Rez.Strings.errorNotConfigured),
+                -1,
+                false,
+                true,
+                replaceCurrent
+            );
+            return;
+        }
+
+        _syncState = _storage.loadSyncState();
+        if (_syncState.selectedPlaylistIds.size() == 0) {
+            UiHelper.safeShowToast(UiHelper.loadStr($.Rez.Strings.errorSelectPlaylists));
+            if (replaceCurrent) {
+                finishSyncView();
+            }
+            return;
+        }
+
+        startForegroundTrackFetchWithReplace(replaceCurrent);
     }
 
     function beginPlaylistFetch(replaceCurrent as Boolean) as Void {
@@ -317,6 +355,10 @@ class SyncFlowController {
     }
 
     function startForegroundTrackFetch() as Void {
+        startForegroundTrackFetchWithReplace(true);
+    }
+
+    function startForegroundTrackFetchWithReplace(replaceCurrent as Boolean) as Void {
         _syncState = _storage.loadSyncState();
         var count = _syncState.selectedPlaylistIds.size();
         if (count == 0) {
@@ -343,7 +385,7 @@ class SyncFlowController {
         showSyncScreen(
             _progressBar,
             new SyncProgressBackDelegate(method(:cancelForegroundFetch)),
-            true
+            replaceCurrent
         );
 
         startForegroundPoll();
@@ -555,6 +597,11 @@ class SyncFlowController {
         _fetchCancelled = false;
         _progressBar = null;
 
+        if (_quickSync) {
+            confirmStartDownload(_pendingNewTrackCount);
+            return;
+        }
+
         var menu = new WatchUi.Menu2({
             :title => UiHelper.loadStr($.Rez.Strings.labelReadyToSync)
         });
@@ -605,7 +652,7 @@ class SyncFlowController {
                 UiHelper.loadStr($.Rez.Strings.labelWifiNotConfigured),
                 -1,
                 false,
-                false,
+                _quickSync,
                 true
             );
             return;
@@ -674,13 +721,17 @@ class SyncFlowController {
             }
         } else if (phase.equals("complete")) {
             var syncedTotal = progress["total"] as Number?;
-            completeDownloadSuccess(syncedTotal);
+            var failedTotal = progress["failed"] as Number?;
+            completeDownloadSuccess(syncedTotal, failedTotal);
+        } else if (phase.equals("error")) {
+            var errCode = progress["errorCode"] as Number?;
+            completeDownloadError(errCode != null ? errCode : -1);
         } else if (phase.equals("cancelled")) {
             completeDownloadCancelled();
         }
     }
 
-    private function completeDownloadSuccess(syncedTotal as Number?) as Void {
+    private function completeDownloadSuccess(syncedTotal as Number?, failedTotal as Number?) as Void {
         stopDownloadPoll();
         _storage.clearPendingSyncTracks();
         _storage.clearSyncProgress();
@@ -690,10 +741,30 @@ class SyncFlowController {
             getApp().markReturnToPlaylists();
         }
         finishSyncView();
-        var msg = (syncedTotal != null && syncedTotal > 0)
-            ? Lang.format(UiHelper.loadStr($.Rez.Strings.labelTracksSynced), [syncedTotal.toString()])
-            : UiHelper.loadStr($.Rez.Strings.syncComplete);
+        var msg = UiHelper.loadStr($.Rez.Strings.syncComplete);
+        if (syncedTotal != null && syncedTotal > 0) {
+            if (failedTotal != null && failedTotal > 0) {
+                msg = Lang.format(
+                    UiHelper.loadStr($.Rez.Strings.labelTracksSyncedPartial),
+                    [syncedTotal.toString(), failedTotal.toString()]
+                );
+            } else {
+                msg = Lang.format(UiHelper.loadStr($.Rez.Strings.labelTracksSynced), [syncedTotal.toString()]);
+            }
+        }
         UiHelper.safeShowToast(msg);
+    }
+
+    private function completeDownloadError(errCode as Number) as Void {
+        stopDownloadPoll();
+        _storage.clearPendingSyncTracks();
+        _storage.clearSyncProgress();
+        _progressBar = null;
+        getApp().bumpLibraryRevision();
+        var msg = errCode == 401
+            ? UiHelper.loadStr($.Rez.Strings.errorAuthFailed)
+            : networkErrorText(errCode);
+        showSyncError(msg, errCode, false, true, true);
     }
 
     private function completeDownloadCancelled() as Void {
@@ -710,7 +781,10 @@ class SyncFlowController {
         var progress = _storage.loadSyncProgressDict();
         var phase = progress != null ? progress["phase"] as String? : null;
         if (phase != null && phase.equals("complete")) {
-            completeDownloadSuccess(progress["total"] as Number?);
+            completeDownloadSuccess(progress["total"] as Number?, progress["failed"] as Number?);
+        } else if (phase != null && phase.equals("error")) {
+            var errCode = progress["errorCode"] as Number?;
+            completeDownloadError(errCode != null ? errCode : -1);
         } else if (phase != null && phase.equals("cancelled")) {
             completeDownloadCancelled();
         }
@@ -720,7 +794,12 @@ class SyncFlowController {
         var progress = _storage.loadSyncProgressDict();
         var phase = progress != null ? progress["phase"] as String? : null;
         if (phase != null && phase.equals("complete")) {
-            completeDownloadSuccess(progress["total"] as Number?);
+            completeDownloadSuccess(progress["total"] as Number?, progress["failed"] as Number?);
+            return;
+        }
+        if (phase != null && phase.equals("error")) {
+            var errCode = progress["errorCode"] as Number?;
+            completeDownloadError(errCode != null ? errCode : -1);
             return;
         }
         if (phase != null && phase.equals("cancelled")) {
@@ -820,9 +899,17 @@ class SyncErrorMenuDelegate extends WatchUi.Menu2InputDelegate {
     function onSelect(item as WatchUi.MenuItem) as Void {
         var id = item.getId();
         if (id == :retry_playlists) {
-            _controller.beginPlaylistFetch(true);
+            if (_controller.isQuickSync()) {
+                _controller.startQuickSync(true);
+            } else {
+                _controller.beginPlaylistFetch(true);
+            }
         } else if (id == :retry_fetch) {
-            _controller.startForegroundTrackFetch();
+            if (_controller.isQuickSync()) {
+                _controller.startQuickSync(true);
+            } else {
+                _controller.startForegroundTrackFetch();
+            }
         } else if (id == :use_cached) {
             var cached = _controller.loadPlaylistsFallback();
             if (cached.size() > 0) {

@@ -12,6 +12,7 @@ module OpenPlayerOptionsFlow {
 class OptionsMenu extends WatchUi.Menu2 {
     private var _pendingPop as Boolean = false;
     private var _builtRevision as Number = -1;
+    private var _builtQuickSyncCount as Number = 0;
     private var _transitionTimer as Timer.Timer? = null;
 
     function initialize() {
@@ -19,8 +20,19 @@ class OptionsMenu extends WatchUi.Menu2 {
         _builtRevision = getApp().getLibraryRevision();
         getApp().clearReturnToPlaylists();
         var storage = new StorageManager();
+        var selectedCount = storage.loadSyncState().selectedPlaylistIds.size();
+        _builtQuickSyncCount = selectedCount;
 
         if (storage.isConfigured()) {
+            if (selectedCount > 0) {
+                addItem(new WatchUi.IconMenuItem(
+                    UiHelper.loadStr($.Rez.Strings.labelQuickSync),
+                    Lang.format(UiHelper.loadStr($.Rez.Strings.subQuickSync), [selectedCount.toString()]),
+                    :quick_sync,
+                    new NavIconDrawable(:sync),
+                    null
+                ));
+            }
             addItem(new WatchUi.IconMenuItem(
                 UiHelper.loadStr($.Rez.Strings.labelSyncPlaylists),
                 UiHelper.loadStr($.Rez.Strings.subSyncAction),
@@ -87,7 +99,8 @@ class OptionsMenu extends WatchUi.Menu2 {
             (_transitionTimer as Timer.Timer).start(method(:onDeferredPop), 50, false);
             return;
         }
-        if (_builtRevision != getApp().getLibraryRevision()) {
+        var currentSelectedCount = (new StorageManager()).loadSyncState().selectedPlaylistIds.size();
+        if (_builtRevision != getApp().getLibraryRevision() || _builtQuickSyncCount != currentSelectedCount) {
             _transitionTimer = new Timer.Timer();
             (_transitionTimer as Timer.Timer).start(method(:onDeferredRefresh), 50, false);
         }
@@ -119,7 +132,9 @@ class OptionsMenuDelegate extends WatchUi.Menu2InputDelegate {
 
     function onSelect(item as WatchUi.MenuItem) as Void {
         var id = item.getId();
-        if (id == :sync) {
+        if (id == :quick_sync) {
+            SyncFlowController.openQuickSync(false, false);
+        } else if (id == :sync) {
             SyncFlowController.openSync(false, false, false);
         } else if (id == :mode_podcast) {
             var isPod = (item as WatchUi.ToggleMenuItem).isEnabled();
